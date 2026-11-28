@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections import deque
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,8 +14,10 @@ from homeassistant.core import HomeAssistant, callback
 
 from .const import (
     AUTH_FAILURES_BEFORE_REAUTH,
+    BUILDING_RECONNECT_MAX,
     BUS_EVENT,
     CONNECTION_MAX_AGE,
+    DEFAULT_RECONNECT_MAX,
     DEFAULT_RECORD_DIRNAME,
     DEFAULT_RECORD_SECONDS,
     DEFAULT_WEB_PORT,
@@ -23,17 +26,28 @@ from .const import (
     EVENT_INTERNAL_CALL,
     EVENT_RING,
     KEEPALIVE_INTERVAL,
+    KIT_KEEPALIVE_INTERVAL,
     MANUFACTURER,
+    MODE_AUTO,
+    MODE_BUILDING,
+    MODE_KIT,
+    MODE_UNKNOWN,
+    ON_DEMAND_CONNECT,
+    ON_DEMAND_CONNECT_BUILDING,
+    ON_DEMAND_RETRY_GAP,
     RECONNECT_BACKOFF,
     REGISTRATION_REFRESH,
     STABLE_CONNECTION,
+    STORM_COUNT,
+    STORM_WINDOW,
     WATCHDOG_INTERVAL,
+    reconnect_delay,
 )
 from .viper import DeviceInfo, PanelConfig, RingEvent, VideoCall, ViperSession, async_discover
 from .viper.ctp import TAG_ENTRANCE, TAG_FLOOR_CALL
-from .viper.models import Actuator, Door
+from .viper.models import Actuator, Door, find_pm_always_on
 from .viper.rtsp import DEFAULT_HOST, EXPOSED_HOST, RtspRelay
-from .viper.session import ViperAuthError, ViperError
+from .viper.session import ViperAuthError, ViperError, ViperPeerClosedError
 from .viper.tasks import end_task
 
 _LOGGER = logging.getLogger(__name__)
@@ -48,6 +62,10 @@ def default_record_path(hass: HomeAssistant) -> str:
     """Return the default clip folder, inside Home Assistant's media folder."""
     media = hass.config.media_dirs.get("local") or hass.config.path("media")
     return str(Path(media) / DEFAULT_RECORD_DIRNAME)
+
+
+class PanelAsleepError(ViperError):
+    """A monitor in Building mode did not answer: its Wi-Fi is off between calls."""
 
 
 class ComelitVipHub:
@@ -101,6 +119,30 @@ class ComelitVipHub:
         self._immediate = False
         self._replacing = False
         self._stopping = False
+        # Building or Kit: an option, or read from the panel if it says.
+        self.mode_option: str = MODE_AUTO
+        self.pm_always_on: bool | None = None
+        self.server_info: dict | None = None
+        # Keep-awake and recovery. None takes the default of the mode.
+        self.keepalive_option: float | None = None
+        self.reconnect_option: float | None = None
+        # What the link has been through, for the sensors and the diagnostics.
+        self.connects = 0
+        self.disconnects = 0
+        self.connect_failures = 0
+        self.probes = 0
+        self.storms = 0
+        self.storm = False
+        self.last_connected: datetime | None = None
+        self.last_disconnected: datetime | None = None
+        self.last_disconnect_reason: str | None = None
+        self.last_error: str | None = None
+        self._peer_closes: deque[float] = deque(maxlen=STORM_COUNT)
+        # A command that cannot wait for the backoff.
+        self._urgent = asyncio.Event()
+        self._urgent_until = 0.0
+        self._urgent_tried = False
+        self._link_up = asyncio.Event()
 
     @property
     def available(self) -> bool:
@@ -111,6 +153,44 @@ class ComelitVipHub:
         being replaced on purpose counts as up until the replacement fails.
         """
         return (self.session.connected and self.session.registered) or self._replacing
+
+    @property
+    def mode(self) -> str:
+        """Return the monitor's installation mode.
+
+        The option if set. Else inferred from the panel's ``pm-always-on``
+        flag: off is taken as Building mode, on as Kit mode. Else unknown.
+        """
+        if self.mode_option != MODE_AUTO:
+            return self.mode_option
+        if self.pm_always_on is None:
+            return MODE_UNKNOWN
+        return MODE_KIT if self.pm_always_on else MODE_BUILDING
+
+    @property
+    def mode_source(self) -> str:
+        """Return where the mode comes from."""
+        if self.mode_option != MODE_AUTO:
+            return "option"
+        return "none" if self.pm_always_on is None else "inferred from pm-always-on"
+
+    @property
+    def keepalive_interval(self) -> float:
+        """Return the silence after which the panel is probed.
+
+        Only in Kit mode is that short. In Building mode the Wi-Fi is powered
+        down between calls and no traffic keeps it up.
+        """
+        if self.keepalive_option is not None:
+            return self.keepalive_option
+        return KIT_KEEPALIVE_INTERVAL if self.mode == MODE_KIT else KEEPALIVE_INTERVAL
+
+    @property
+    def reconnect_max(self) -> float:
+        """Return the longest wait between reconnect attempts."""
+        if self.reconnect_option is not None:
+            return self.reconnect_option
+        return BUILDING_RECONNECT_MAX if self.mode == MODE_BUILDING else DEFAULT_RECONNECT_MAX
 
     # ------------------------------------------------------------------ lifecycle
     async def async_setup(self) -> None:
@@ -165,10 +245,19 @@ class ComelitVipHub:
             raise
         if discovery is not None:
             self.device = await discovery
+        if self.server_info is None:
+            # Once is enough: model, firmware and the capability list do not change.
+            with contextlib.suppress(ViperError, OSError):
+                self.server_info = await self.session.server_info()
+        self.pm_always_on = find_pm_always_on(self.config.raw) if self.config else None
         self.local_ip = self.session.local_address
         self._connected_at = asyncio.get_running_loop().time()
         self._auth_failures = 0
         self._replacing = False
+        self.connects += 1
+        self.last_connected = datetime.now(UTC)
+        self.last_error = None
+        self._link_up.set()
         self._notify("connection", {"available": self.available})
         _LOGGER.info(
             "connected to %s (%s) as %s",
@@ -182,8 +271,35 @@ class ComelitVipHub:
         """Handle the session reporting a connection that died on its own."""
         if self._stopping:
             return
-        _LOGGER.warning("connection to %s lost: %s", self.host, error)
+        closed_by_panel = isinstance(error, ViperPeerClosedError)
+        self.disconnects += 1
+        self.last_disconnected = datetime.now(UTC)
+        self.last_disconnect_reason = "closed_by_panel" if closed_by_panel else "network"
+        self.last_error = str(error) if error else None
+        # In Building mode the monitor leaves the network after every call.
+        level = logging.INFO if self.mode == MODE_BUILDING else logging.WARNING
+        _LOGGER.log(level, "connection to %s lost (%s): %s", self.host, self.last_disconnect_reason, error)
+        if closed_by_panel:
+            self._note_peer_close()
         self._lower_link()
+
+    def _note_peer_close(self) -> None:
+        """Tell a storm of closes by the panel from a single one, and say what it means."""
+        now = asyncio.get_running_loop().time()
+        self._peer_closes.append(now)
+        if len(self._peer_closes) < STORM_COUNT or now - self._peer_closes[0] > STORM_WINDOW or self.storm:
+            return
+        self.storm = True
+        self.storms += 1
+        _LOGGER.warning(
+            "%s closed the connection %d times within %.0f s. The token was accepted each time, so this is not "
+            "an authentication failure. The usual cause is a second client on the same app user: the panel keeps "
+            "one connection per user. Give Home Assistant a user slot of its own. A monitor with a weak Wi-Fi "
+            "link can look the same",
+            self.host,
+            STORM_COUNT,
+            now - self._peer_closes[0],
+        )
 
     @callback
     def _lower_link(self, *, immediate: bool = False, quiet: bool = False) -> None:
@@ -193,6 +309,7 @@ class ComelitVipHub:
         only if the new connection fails.
         """
         self._replacing = quiet
+        self._link_up.clear()
         if not quiet:
             self._notify("connection", {"available": False})
         # A connection that dies at once usually means another client holds
@@ -201,6 +318,8 @@ class ComelitVipHub:
             lifetime = asyncio.get_running_loop().time() - self._connected_at
             if lifetime >= STABLE_CONNECTION:
                 self._attempt = 0
+                self._peer_closes.clear()
+                self.storm = False
             else:
                 _LOGGER.debug("connection lasted only %.1fs; keeping the longer backoff", lifetime)
         self._connected_at = None
@@ -219,7 +338,7 @@ class ComelitVipHub:
         while not self._stopping:
             try:
                 if self.session.connected:
-                    await self._wait_for_change(WATCHDOG_INTERVAL)
+                    await self._wait_for_change(min(WATCHDOG_INTERVAL, self.keepalive_interval))
                     if self._stopping:
                         return
                     await self._watchdog_pass()
@@ -242,25 +361,37 @@ class ComelitVipHub:
         """
         # Advance the backoff before the first await, so an exception below
         # cannot leave it where it was.
-        if self._immediate:
+        urgent = self._urgent_until > asyncio.get_running_loop().time()
+        if urgent:
+            # A button press is waiting: no backoff, only a breath between tries.
+            delay = ON_DEMAND_RETRY_GAP if self._urgent_tried else 0.0
+            self._urgent_tried = True
+        elif self._immediate:
             delay = 0.0
             self._immediate = False
             self._attempt = 0
         else:
-            delay = RECONNECT_BACKOFF[min(self._attempt, len(RECONNECT_BACKOFF) - 1)]
+            delay = reconnect_delay(self._attempt, self.reconnect_max, RECONNECT_BACKOFF)
             self._attempt += 1
             _LOGGER.debug("reconnecting to %s in %ss (attempt %d)", self.host, delay, self._attempt)
         # The session does not own the video call; the relay does.
         if self.relay is not None:
             with contextlib.suppress(Exception):
                 await self.relay.abandon_call()
-        if delay:
+        if urgent:
             await asyncio.sleep(delay)
+        elif delay:
+            # A button press ends the wait.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._urgent.wait(), delay)
+        self._urgent.clear()
         if self._stopping:
             return True
         try:
             await self._connect()
         except ViperAuthError as err:
+            self.connect_failures += 1
+            self.last_error = f"token refused (response code {err.code})"
             self._report_down()
             # The panel's response code for a slot another client holds, as
             # against a bad token, is not known. Setup still reauths at once.
@@ -285,6 +416,8 @@ class ComelitVipHub:
                 entry.async_start_reauth(self.hass)
             return False
         except (ViperError, OSError) as err:
+            self.connect_failures += 1
+            self.last_error = str(err)
             self._report_down()
             _LOGGER.debug("reconnect attempt %d failed: %s", self._attempt, err)
             return True
@@ -293,6 +426,7 @@ class ComelitVipHub:
             _LOGGER.warning("the connection to %s did not survive being set up", self.host)
             await self.session.close()
             self._connected_at = None
+            self._link_up.clear()
             self._notify("connection", {"available": False})
         return True
 
@@ -326,9 +460,14 @@ class ComelitVipHub:
         return True
 
     async def _probe_if_quiet(self, now: float) -> bool:
-        """Probe the panel if it has been silent for too long."""
-        if now - self.session.last_rx < KEEPALIVE_INTERVAL:
+        """Probe the panel if it has been silent for too long.
+
+        This is also what keeps a Wi-Fi monitor awake: with nothing to hear,
+        its radio sleeps, and it then closes or loses the connection.
+        """
+        if now - self.session.last_rx < self.keepalive_interval * 0.9:
             return True
+        self.probes += 1
         try:
             await self.session.server_info()
         except (ViperError, OSError) as err:
@@ -447,10 +586,58 @@ class ComelitVipHub:
             _LOGGER.error("could not take a picture of %s after the ring: %s", target, err)
 
     # ------------------------------------------------------------------ actions
-    async def async_open(self, target: Door | Actuator) -> None:
-        """Fire a door release or an actuator."""
-        if not self.available:
+    async def _ensure_link(self) -> None:
+        """Bring the link up now, for a command that cannot wait for the backoff.
+
+        Raises ViperError if the panel cannot be reached in time. The caller
+        then fails; nothing is kept to be sent later. A monitor in Building
+        mode that does not answer is asleep, and that is reported after a
+        few seconds rather than retried for long.
+        """
+        if self.session.connected and self.session.registered:
+            return
+        if self._supervisor is None or self._supervisor.done():
+            if self._auth_failures >= AUTH_FAILURES_BEFORE_REAUTH:
+                raise ViperError("not connected to the intercom: it rejected the token; authenticate again")
             raise ViperError("not connected to the intercom")
+        building = self.mode == MODE_BUILDING
+        window = ON_DEMAND_CONNECT_BUILDING if building else ON_DEMAND_CONNECT
+        _LOGGER.info("the link to %s is down; reconnecting now for a command", self.host)
+        self._urgent_until = asyncio.get_running_loop().time() + window
+        self._urgent_tried = False
+        self._urgent.set()
+        self._changed.set()
+        try:
+            await asyncio.wait_for(self._link_up.wait(), window)
+        except TimeoutError as err:
+            if building:
+                raise PanelAsleepError(
+                    "the panel is asleep (Building mode). Opening works only during a call. Nothing was sent"
+                ) from err
+            raise ViperError(
+                f"not connected to the intercom, and it could not be reached within {window:.0f} s "
+                f"({self.last_error or 'no answer'}); nothing was sent"
+            ) from err
+        finally:
+            self._urgent_until = 0.0
+
+    @callback
+    def async_options_changed(self) -> None:
+        """Let the supervisor and the entities see changed options."""
+        self._changed.set()
+        self._notify("connection", {"available": self.available})
+
+    async def async_reconnect(self) -> None:
+        """Reconnect now if the link is down; raise ViperError if the panel does not answer."""
+        await self._ensure_link()
+
+    async def async_open(self, target: Door | Actuator) -> None:
+        """Fire a door release or an actuator, reconnecting first if the link is down.
+
+        The command is sent now or not at all: a failure raises, and nothing
+        is queued for when the panel comes back.
+        """
+        await self._ensure_link()
         try:
             if isinstance(target, Actuator):
                 await self.session.open_actuator(target.address, target.module_index, target.output_index)

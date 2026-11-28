@@ -1,0 +1,96 @@
+"""The link to the intercom, and whether the monitor stays powered between calls."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
+from homeassistant.const import EntityCategory
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+from . import ComelitVipEntry
+from .const import MODE_BUILDING
+from .entity import ComelitVipEntity
+from .hub import ComelitVipHub
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ComelitVipEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up the connection sensor and the power management sensor."""
+    hub = entry.runtime_data
+    async_add_entities([ComelitVipConnection(hub), ComelitVipAlwaysOn(hub)])
+
+
+class ComelitVipConnection(ComelitVipEntity, BinarySensorEntity):
+    """On while the session is connected and registered for calls."""
+
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "connection"
+
+    def __init__(self, hub: ComelitVipHub) -> None:
+        """Initialize the entity."""
+        super().__init__(hub, "connection")
+
+    @property
+    def available(self) -> bool:
+        """Return True: this entity is the one that reports the link being down."""
+        return True
+
+    @property
+    def is_on(self) -> bool:
+        """Return whether the link is up."""
+        return self.hub.available
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return what the link has been through."""
+        hub = self.hub
+        return {
+            "last_disconnect_reason": hub.last_disconnect_reason,
+            "last_error": hub.last_error,
+            "disconnects": hub.disconnects,
+            "reconnects": max(hub.connects - 1, 0),
+            "closed_by_panel_storm": hub.storm,
+        }
+
+
+class ComelitVipAlwaysOn(ComelitVipEntity, BinarySensorEntity):
+    """The panel's ``pm-always-on`` flag.
+
+    Off, the monitor powers its Wi-Fi down in standby; this is taken to be
+    Building mode. On is taken to be Kit mode. The reading is inferred.
+    """
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "always_on"
+
+    def __init__(self, hub: ComelitVipHub) -> None:
+        """Initialize the entity."""
+        super().__init__(hub, "always_on")
+
+    @property
+    def available(self) -> bool:
+        """Return whether the panel reported the flag; it explains a link that is down, so it stays up with it."""
+        return self.hub.pm_always_on is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return the flag."""
+        return self.hub.pm_always_on
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the mode in use and what it sets."""
+        hub = self.hub
+        return {
+            "mode": hub.mode,
+            "mode_source": hub.mode_source,
+            "sleeps_between_calls": hub.mode == MODE_BUILDING,
+            "keepalive_interval": hub.keepalive_interval,
+            "reconnect_max": hub.reconnect_max,
+        }

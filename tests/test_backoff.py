@@ -6,7 +6,7 @@ from custom_components.comelit_vip.const import RECONNECT_BACKOFF, STABLE_CONNEC
 def test_backoff_grows():
     assert RECONNECT_BACKOFF[0] >= 5
     assert list(RECONNECT_BACKOFF) == sorted(RECONNECT_BACKOFF)
-    assert RECONNECT_BACKOFF[-1] >= 300
+    assert RECONNECT_BACKOFF[-1] <= 30
 
 
 def test_stable_window_outlasts_early_retries():

@@ -12,10 +12,14 @@ Comelit account, no polling.
 
 | Entity | What it does |
 |---|---|
-| `button.*` | One per entry in the panel's door and actuator address books. Fires the relay. |
+| `button.*` | One per entry in the panel's door and actuator address books. Fires the relay. Reconnects first if the link is down. |
 | `event.*_doorbell` | `ring` when somebody is at an entrance panel, `internal_call` for a call raised anywhere else, `call_ended` when either finishes. Also on the bus as `comelit_vip_event`. |
 | `camera.*_entrance` | One per entrance panel. Shows the last still, not a live picture. |
 | `button.*_update_snapshot` | One per entrance panel. Takes a fresh still. |
+| `binary_sensor.*_connection` | The link to the monitor. Diagnostic. |
+| `binary_sensor.*_power_management_always_on` | The monitor's `pm-always-on` flag. Off means it sleeps between calls. Diagnostic. |
+| `sensor.*_last_connected` | When the link last came up. Diagnostic. |
+| `button.*_reconnect` | Reconnects now. Diagnostic. |
 
 It can also record a clip on each ring. The panel's own stored recordings
 cannot be read over the protocol.
@@ -100,6 +104,50 @@ for a new one. The first refusals are logged with the panel's response code,
 because a refusal can also mean another client holds the same slot. The
 reauthentication prompt changes only the token; the address stays as it is.
 
+## Building mode, Kit mode and a sleeping monitor
+
+A 6741W is installed in Building mode or in Kit mode, by DIP switch S3-1 on its
+back. The mode decides whether Home Assistant can reach it at all.
+
+- **Building mode** (0.1 W in standby). The monitor switches its Wi-Fi off
+  between calls. A call on the bus or a touch on its screen wakes it. Nothing
+  sent over the network wakes it. Door release and video work only during a
+  call or right after it. Self activation and actuators are not available.
+- **Kit mode** (1.9 W in standby). The monitor stays on the network. Kit mode
+  needs a suitable power supply and has unit count limits; ask your installer.
+
+The integration reads the monitor's `pm-always-on` flag and shows it as the
+binary sensor **Power management always on**. Off is taken as Building mode, on
+as Kit mode. This is inferred, not documented. The option **Monitor mode**
+overrides it.
+
+What the integration does about it:
+
+| | Building mode | Kit mode or unknown |
+|---|---|---|
+| Keep-awake probe | after 240 s of silence, as upstream. No traffic keeps this monitor awake. | Kit: after 30 s of silence. Unknown: 240 s. |
+| Reconnect attempts | every 5 s, so Home Assistant is back while a call still rings | after 5, 10, 20, then every 30 s |
+| Door or actuator press with the link down | one quick attempt, then the error "The panel is asleep (Building mode). Opening works only during a call." | reconnects at once and retries for 20 s |
+
+The keep-awake probe is a `server-info` request. The monitor answers it by
+itself. It starts nothing on the shared bus.
+
+A press on a door or actuator button is never lost in silence and never kept
+for later. It is sent now, or it fails with an error in the UI and a persistent
+notification. The buttons stay available while the link is down for this
+reason: Home Assistant drops a press on an unavailable entity without a word.
+
+The **Connection** binary sensor and the **Last connected** sensor show the
+link. The diagnostics download adds the time since the last word from the
+monitor and the counts of disconnects, reconnects and keep-awake probes.
+
+If the panel closes the connection three times within two minutes, the log
+says so. That is not a rejected token. The usual cause is a second client on
+the same app user.
+
+The **Reconnect** button reconnects at once. An automation can press it when
+your access point reports that the monitor joined the Wi-Fi.
+
 ## Options
 
 | Option | Default | Meaning |
@@ -111,6 +159,9 @@ reauthentication prompt changes only the token; the address stays as it is.
 | Record on ring | off | Save a clip when somebody rings. |
 | Clip length | 15 s | How long that clip runs. |
 | Folder | `comelit_vip` inside Home Assistant's media folder | Where clips are written. Must be a media folder or an allowed path. On Home Assistant OS and in Docker that is `/media/comelit_vip`; in a venv it is `media/comelit_vip` under the configuration directory. |
+| Monitor mode | automatic | Building or Kit. Automatic infers it from `pm-always-on`. |
+| Keep-awake interval | by mode | Seconds of silence before a `server-info` probe, 10 to 240. Empty: 30 in Kit mode, 240 otherwise. |
+| Longest wait between reconnect attempts | by mode | 5 to 600 seconds. Empty: 5 in Building mode, 30 otherwise. |
 
 ## Video
 

@@ -13,6 +13,9 @@ from homeassistant.helpers import entity_registry as er
 
 from .const import (
     CONF_EXPOSE_STREAM,
+    CONF_KEEPALIVE_INTERVAL,
+    CONF_MONITOR_MODE,
+    CONF_RECONNECT_MAX,
     CONF_RECORD_ON_RING,
     CONF_RECORD_PATH,
     CONF_RECORD_SECONDS,
@@ -26,11 +29,18 @@ from .const import (
     DEFAULT_RTSP_PORT,
     DEFAULT_WEB_PORT,
     DOMAIN,
+    MODE_AUTO,
 )
 from .hub import ComelitVipHub, default_record_path
 from .viper.session import ViperAuthError, ViperError
 
-PLATFORMS: list[Platform] = [Platform.BUTTON, Platform.CAMERA, Platform.EVENT]
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.CAMERA,
+    Platform.EVENT,
+    Platform.SENSOR,
+]
 
 _MAC_RE = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", re.IGNORECASE)
 
@@ -134,3 +144,9 @@ def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
     hub.record_seconds = entry.options.get(CONF_RECORD_SECONDS, DEFAULT_RECORD_SECONDS)
     hub.record_path = entry.options.get(CONF_RECORD_PATH) or default_record_path(hub.hass)
     hub.rtsp_host = entry.options.get(CONF_RTSP_HOST) or None
+    hub.mode_option = entry.options.get(CONF_MONITOR_MODE, MODE_AUTO)
+    keepalive = entry.options.get(CONF_KEEPALIVE_INTERVAL)
+    hub.keepalive_option = float(keepalive) if keepalive else None
+    reconnect = entry.options.get(CONF_RECONNECT_MAX)
+    hub.reconnect_option = float(reconnect) if reconnect else None
+    hub.async_options_changed()

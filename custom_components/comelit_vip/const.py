@@ -17,6 +17,18 @@ CONF_RECORD_ON_RING: Final = "record_on_ring"
 CONF_SNAPSHOT_ON_RING: Final = "snapshot_on_ring"
 CONF_RECORD_SECONDS: Final = "record_seconds"
 CONF_RECORD_PATH: Final = "record_path"
+CONF_KEEPALIVE_INTERVAL: Final = "keepalive_interval"
+CONF_RECONNECT_MAX: Final = "reconnect_max"
+CONF_MONITOR_MODE: Final = "monitor_mode"
+
+# How the monitor is installed, set by DIP switch S3-1 on a 6741W. In Building
+# mode it draws 0.1 W in standby: the Wi-Fi is off until a call or a touch
+# wakes it. In Kit mode (1.9 W) it stays on the network.
+MODE_AUTO: Final = "auto"
+MODE_BUILDING: Final = "building"
+MODE_KIT: Final = "kit"
+MODE_UNKNOWN: Final = "unknown"
+MONITOR_MODES: Final = [MODE_BUILDING, MODE_KIT, MODE_UNKNOWN]
 
 DEFAULT_PORT: Final = 64100
 DEFAULT_WEB_PORT: Final = 8080
@@ -33,15 +45,43 @@ EVENT_TYPES: Final = [EVENT_RING, EVENT_INTERNAL_CALL, EVENT_CALL_ENDED]
 
 BUS_EVENT: Final = f"{DOMAIN}_event"
 
-RECONNECT_BACKOFF: Final = (5, 15, 30, 60, 120, 300, 600)
+# First waits between reconnect attempts. Later ones double, up to the
+# configured cap (CONF_RECONNECT_MAX), which also limits these.
+RECONNECT_BACKOFF: Final = (5, 10, 20, 30)
+DEFAULT_RECONNECT_MAX: Final = 30
+# A monitor in Building mode is only reachable for the length of a call, so an
+# attempt has to be in flight when it wakes.
+BUILDING_RECONNECT_MAX: Final = 5
+MIN_RECONNECT_MAX: Final = 5
+MAX_RECONNECT_MAX: Final = 600
 # Consecutive UAUT refusals before reauth. The panel's response code for a
 # slot held by another client is unknown; it may be the same as for a bad token.
 AUTH_FAILURES_BEFORE_REAUTH: Final = 3
 # Connection lifetime after which the backoff resets.
 STABLE_CONNECTION: Final = 120.0
 WATCHDOG_INTERVAL: Final = 60.0
-# An idle panel sends nothing between calls; the watchdog probes it after this silence.
+# An idle panel sends nothing between calls. After this many seconds of
+# silence it is asked for its server info, which is a cheap read. This is the
+# default except in Kit mode; CONF_KEEPALIVE_INTERVAL overrides both.
 KEEPALIVE_INTERVAL: Final = 240.0
+# In Kit mode the monitor stays on the network, and regular traffic keeps its
+# radio from dozing. In Building mode no traffic can: the Wi-Fi is powered down.
+KIT_KEEPALIVE_INTERVAL: Final = 30.0
+MIN_KEEPALIVE_INTERVAL: Final = 10
+MAX_KEEPALIVE_INTERVAL: Final = 240
+
+# The panel closing the connection this many times within this many seconds is
+# a storm. It is not a rejected token; the usual cause is a second client on
+# the same app user.
+STORM_COUNT: Final = 3
+STORM_WINDOW: Final = 120.0
+
+# A button press with the link down reconnects at once, ignoring the backoff,
+# and retries for this long. The command is never kept for later. In Building
+# mode a panel that does not answer is asleep, so the press fails sooner.
+ON_DEMAND_CONNECT: Final = 20.0
+ON_DEMAND_CONNECT_BUILDING: Final = 5.0
+ON_DEMAND_RETRY_GAP: Final = 1.0
 
 # Registration lease, measured on a 6741W (firmware 2.1.3): the diagnostics
 # page counts down from 3600 s, and at zero calls stop arriving on a
@@ -51,3 +91,10 @@ REGISTRATION_REFRESH: Final = REGISTRATION_TTL / 4
 # Whether an in-band renewal extends the panel's lease is not confirmed, so a
 # fresh connection is taken before the TTL runs out.
 CONNECTION_MAX_AGE: Final = REGISTRATION_TTL - 600.0
+
+
+def reconnect_delay(attempt: int, cap: float, steps: tuple[float, ...] = RECONNECT_BACKOFF) -> float:
+    """Return the wait before reconnect attempt ``attempt`` (from 0): the steps, then doubling, never above ``cap``."""
+    if attempt < len(steps):
+        return min(steps[attempt], cap)
+    return min(steps[-1] * 2 ** (attempt - len(steps) + 1), cap)

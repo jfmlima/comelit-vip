@@ -132,6 +132,27 @@ class RingEvent:
     tag: bytes = b""
 
 
+def find_pm_always_on(document: object) -> bool | None:
+    """Return the ``pm-always-on`` flag from a ``get-configuration`` response, wherever it sits, or None.
+
+    A 6741W reports ``"sbc": {"pm-always-on": false}``. The name suggests the
+    power management of the Simplebus side: on, the monitor stays powered and
+    on the network; off, it sleeps in standby. That it follows the Building
+    or Kit DIP switch is inferred, not documented.
+    """
+    if isinstance(document, dict):
+        flag = document.get("pm-always-on")
+        if isinstance(flag, bool):
+            return flag
+        document = list(document.values())
+    if isinstance(document, list):
+        for value in document:
+            found = find_pm_always_on(value)
+            if found is not None:
+                return found
+    return None
+
+
 def _table(value: object) -> dict:
     """Return ``value`` if it is a dict, else an empty one."""
     return value if isinstance(value, dict) else {}

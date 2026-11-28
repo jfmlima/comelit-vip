@@ -13,6 +13,22 @@
     "button": {
       "snapshot": {
         "default": "mdi:camera"
+      },
+      "reconnect": {
+        "default": "mdi:lan-connect"
+      }
+    },
+    "sensor": {
+      "last_connected": {
+        "default": "mdi:lan-check"
+      }
+    },
+    "binary_sensor": {
+      "always_on": {
+        "default": "mdi:power-sleep",
+        "state": {
+          "on": "mdi:power-plug"
+        }
       }
     }
   }

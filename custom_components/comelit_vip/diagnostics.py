@@ -9,7 +9,8 @@ from homeassistant.core import HomeAssistant
 
 from . import ComelitVipEntry
 
-REDACT = {"token", "user-token", "serial-code", "duuid", "email"}
+# viper-p2p holds the monitor's cloud relay settings and their credentials.
+REDACT = {"token", "user-token", "serial-code", "duuid", "email", "viper-p2p", "password", "username", "credential"}
 
 
 async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ComelitVipEntry) -> dict[str, Any]:
@@ -38,6 +39,29 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Comelit
         "viewers": hub.relay.viewers if hub.relay else 0,
         "serving": hub.relay.serving if hub.relay else None,
         "auth_failures": hub._auth_failures,
+        "monitor_mode": {
+            "mode": hub.mode,
+            "source": hub.mode_source,
+            "option": hub.mode_option,
+            "pm_always_on": hub.pm_always_on,
+        },
+        "server_info": async_redact_data(hub.server_info or {}, REDACT),
+        "link": {
+            "seconds_since_last_rx": round(hass.loop.time() - hub.session.last_rx, 1) if hub.session.last_rx else None,
+            "connects": hub.connects,
+            "reconnects": max(hub.connects - 1, 0),
+            "disconnects": hub.disconnects,
+            "connect_failures": hub.connect_failures,
+            "keepalive_probes": hub.probes,
+            "keepalive_interval": hub.keepalive_interval,
+            "reconnect_max": hub.reconnect_max,
+            "storms": hub.storms,
+            "storm": hub.storm,
+            "last_connected": hub.last_connected.isoformat() if hub.last_connected else None,
+            "last_disconnected": hub.last_disconnected.isoformat() if hub.last_disconnected else None,
+            "last_disconnect_reason": hub.last_disconnect_reason,
+            "last_error": hub.last_error,
+        },
         "device": {
             "model": hub.device.model if hub.device else None,
             "model_id": hub.device.model_id if hub.device else None,

@@ -1,0 +1,36 @@
+{
+  "exceptions": {
+    "panel_asleep": {
+      "message": "Panel schläft (Building mode). Öffnen nur während eines Anrufs möglich."
+    }
+  },
+  "selector": {
+    "monitor_mode": {
+      "options": {
+        "auto": "Automatisch",
+        "building": "Building mode",
+        "kit": "Kit mode"
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "connection": {
+        "name": "Verbindung"
+      },
+      "always_on": {
+        "name": "Energieverwaltung immer an"
+      }
+    },
+    "button": {
+      "reconnect": {
+        "name": "Neu verbinden"
+      }
+    },
+    "sensor": {
+      "last_connected": {
+        "name": "Zuletzt verbunden"
+      }
+    }
+  }
+}

@@ -69,6 +69,8 @@ class FakePanel:
     def __init__(self) -> None:
         self.host = "127.0.0.1"
         self.port = 0
+        # Added to what ``get-configuration`` returns.
+        self.extra_configuration: dict = {}
         self.channels: dict[int, str] = {}
         self.ctpp_handle: int | None = None
         self.registrations = 0
@@ -104,9 +106,13 @@ class FakePanel:
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
-        """Bind on a free port."""
-        self._server = await asyncio.start_server(self._serve, self.host, 0)
+        """Bind on a free port, or on the one used before."""
+        self._server = await asyncio.start_server(self._serve, self.host, self.port)
         self.port = self._server.sockets[0].getsockname()[1]
+
+    async def sleep(self) -> None:
+        """Leave the network, as a monitor in Building mode does after a call. ``start`` wakes it on the same port."""
+        await self.stop()
 
     async def stop(self) -> None:
         """Drop the client, then close the listener.
@@ -261,6 +267,7 @@ class FakePanel:
             if self.configuration_delay:
                 await asyncio.sleep(self.configuration_delay)
             response.update(CONFIGURATION)
+            response.update(self.extra_configuration)
         elif message == "server-info":
             self.server_infos += 1
             if not self.answer_server_info:

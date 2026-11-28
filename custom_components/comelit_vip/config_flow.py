@@ -24,6 +24,9 @@ from homeassistant.helpers.selector import (
 
 from .const import (
     CONF_EXPOSE_STREAM,
+    CONF_KEEPALIVE_INTERVAL,
+    CONF_MONITOR_MODE,
+    CONF_RECONNECT_MAX,
     CONF_RECORD_ON_RING,
     CONF_RECORD_PATH,
     CONF_RECORD_SECONDS,
@@ -39,6 +42,13 @@ from .const import (
     DEFAULT_WEB_PASSWORD,
     DEFAULT_WEB_PORT,
     DOMAIN,
+    MAX_KEEPALIVE_INTERVAL,
+    MAX_RECONNECT_MAX,
+    MIN_KEEPALIVE_INTERVAL,
+    MIN_RECONNECT_MAX,
+    MODE_AUTO,
+    MODE_BUILDING,
+    MODE_KIT,
 )
 from .hub import default_record_path
 from .viper import PanelUser, PanelWebClient, ViperSession, async_discover
@@ -218,6 +228,12 @@ class ComelitVipOptionsFlow(OptionsFlow):
         if user_input is not None:
             user_input[CONF_RECORD_SECONDS] = int(user_input[CONF_RECORD_SECONDS])
             user_input[CONF_RTSP_PORT] = int(user_input[CONF_RTSP_PORT])
+            # Left empty, these two take the default of the monitor's mode.
+            for key in (CONF_KEEPALIVE_INTERVAL, CONF_RECONNECT_MAX):
+                if user_input.get(key) is None:
+                    user_input.pop(key, None)
+                else:
+                    user_input[key] = int(user_input[key])
             return self.async_create_entry(data=user_input)
 
         options = self.config_entry.options
@@ -236,6 +252,35 @@ class ComelitVipOptionsFlow(OptionsFlow):
                 vol.Optional(
                     CONF_RECORD_PATH, default=options.get(CONF_RECORD_PATH) or default_record_path(self.hass)
                 ): TextSelector(),
+                vol.Optional(CONF_MONITOR_MODE, default=options.get(CONF_MONITOR_MODE, MODE_AUTO)): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[MODE_AUTO, MODE_BUILDING, MODE_KIT],
+                        mode=SelectSelectorMode.DROPDOWN,
+                        translation_key=CONF_MONITOR_MODE,
+                    )
+                ),
+                vol.Optional(
+                    CONF_KEEPALIVE_INTERVAL, description={"suggested_value": options.get(CONF_KEEPALIVE_INTERVAL)}
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_KEEPALIVE_INTERVAL,
+                        max=MAX_KEEPALIVE_INTERVAL,
+                        step=1,
+                        mode=NumberSelectorMode.BOX,
+                        unit_of_measurement="s",
+                    )
+                ),
+                vol.Optional(
+                    CONF_RECONNECT_MAX, description={"suggested_value": options.get(CONF_RECONNECT_MAX)}
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_RECONNECT_MAX,
+                        max=MAX_RECONNECT_MAX,
+                        step=1,
+                        mode=NumberSelectorMode.BOX,
+                        unit_of_measurement="s",
+                    )
+                ),
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)

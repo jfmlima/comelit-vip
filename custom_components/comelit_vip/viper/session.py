@@ -64,6 +64,8 @@ INBOUND_CALL_TIMEOUT = 120.0
 CAUSE_BUSY = 8
 _REGISTER_TAIL = b"\x10\x0e\x00"
 FIRST_HANDLE = 0x7474
+# First probe after 30 s of silence, then every 10 s, dead after three unanswered.
+_TCP_KEEPALIVE = (("TCP_KEEPIDLE", 30), ("TCP_KEEPALIVE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3))
 
 RingCallback = Callable[[RingEvent], None]
 CallEndCallback = Callable[[RingEvent, int | None], None]
@@ -80,6 +82,10 @@ class ViperAuthError(ViperError):
 
 class ViperConnectionError(ViperError):
     """The TCP connection failed or was lost."""
+
+
+class ViperPeerClosedError(ViperConnectionError):
+    """The panel closed the connection."""
 
 
 class ViperRefusedError(ViperError):
@@ -252,6 +258,12 @@ class ViperSession:
         if sock is not None:
             with contextlib.suppress(OSError):
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            # The system default waits two hours before the first probe.
+            for name, value in _TCP_KEEPALIVE:
+                option = getattr(socket, name, None)
+                if option is not None:
+                    with contextlib.suppress(OSError):
+                        sock.setsockopt(socket.IPPROTO_TCP, option, value)
         self.last_rx = asyncio.get_running_loop().time()
         self._handles = count(FIRST_HANDLE)
         self._open_handles.clear()
@@ -330,8 +342,8 @@ class ViperSession:
                     self.log.exception("error handling frame on handle %#06x", handle)
         except asyncio.CancelledError:
             raise  # cancelled by a teardown already in progress
-        except asyncio.IncompleteReadError:
-            error = ViperConnectionError("panel closed the connection")
+        except asyncio.IncompleteReadError, ConnectionResetError, BrokenPipeError:
+            error = ViperPeerClosedError("panel closed the connection")
         except (OSError, ConnectionError, ValueError) as exc:
             error = ViperConnectionError(str(exc))
         await self._teardown(error or ViperConnectionError("reader stopped"), notify=True)

@@ -353,7 +353,10 @@ def test_default_record_path(hass):
 
 
 async def test_open_value_error_becomes_viper_error(hub, monkeypatch):
-    monkeypatch.setattr(ComelitVipHub, "available", property(lambda self: True))
+    async def _up() -> None:
+        return None
+
+    monkeypatch.setattr(hub, "_ensure_link", _up)
 
     async def _open(address, relay):
         raise ValueError("relay must fit in one byte")
@@ -364,7 +367,10 @@ async def test_open_value_error_becomes_viper_error(hub, monkeypatch):
 
 
 async def test_actuator_takes_its_own_command(hub, monkeypatch):
-    monkeypatch.setattr(ComelitVipHub, "available", property(lambda self: True))
+    async def _up() -> None:
+        return None
+
+    monkeypatch.setattr(hub, "_ensure_link", _up)
     sent = []
 
     async def _fire(address, module, output):
