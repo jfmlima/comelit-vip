@@ -93,6 +93,18 @@ call still rings.
 | Several entrances | one relay path per entrance | upstream | call | |
 | CCTV cameras (`rtsp-camera-address-book`) | RTSP URLs in the configuration | unknown | | ViP IP systems only. A Simplebus2 6741W has none. |
 
+## Bus safety
+
+| Capability | Status | Notes |
+|---|---|---|
+| Media on any handle | added | The panel picks the handle. RTP on a handle nobody claimed belongs to the call. |
+| No call loop | added | A call without video is not repeated. At most two restarts per viewer. |
+| Call time per minute | added | 45 s by default, an option. |
+| Cool-down after a failed or refused call | added | 30 s, doubling up to 10 minutes. |
+| Hang up a call without media | added | After 5 s. |
+| Clean end of a call | added | FIN after the panel's release. Late frames acknowledged. Late media dropped for 5 s. |
+| Bus guard sensor and diagnostics | added | |
+
 ## Doors and outputs
 
 | Capability | Protocol | Status | Mode | Notes |

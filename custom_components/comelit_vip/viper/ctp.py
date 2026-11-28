@@ -34,6 +34,17 @@ OP_OPEN_DOOR = 0x002D
 OP_REGISTER = 0x0040
 OP_REGISTER_RESPONSE = 0x0041  # the panel repeats this as a renewal
 
+# Release causes seen in the field.
+CAUSE_NORMAL = 0
+CAUSE_BUSY = 8
+CAUSE_ANSWERED_ELSEWHERE = 10  # seen on a wired monitor when the wall monitor took the call
+_CAUSES = {CAUSE_NORMAL: "normal", CAUSE_BUSY: "busy", CAUSE_ANSWERED_ELSEWHERE: "answered elsewhere"}
+
+MEDIUM_VIDEO = 0x14
+MEDIUM_AUDIO = 0x18
+MEDIUM_STOP = 0x80  # set on a medium to stop it
+_MEDIA = {MEDIUM_VIDEO: "video", MEDIUM_AUDIO: "audio"}
+
 LOGADDR_LEN = 10
 # Separates the padded body from the two addresses that close every packet.
 TRAILER_MARKER = b"\xff\xff\xff\xff"
@@ -168,3 +179,36 @@ def peer_connection_id(connection: bytes) -> bytes:
     """Return the id the peer uses for this connection."""
     value = struct.unpack(">H", connection)[0]
     return struct.pack(">H", value ^ 0x8000)
+
+
+def parse_media_request(body: bytes) -> tuple[int, int] | None:
+    """Return ``(medium, handle)`` from a media request body, or None if it names no handle.
+
+    Layout: opcode(2) medium(1) transport(1) address(4) handle(u16le), then
+    settings. The panel's own request names the handle it wants our audio on.
+    """
+    if len(body) < 10 or struct.unpack_from(">H", body)[0] != OP_MEDIA_REQUEST:
+        return None
+    return body[2], struct.unpack_from("<H", body, 8)[0]
+
+
+def describe_body(body: bytes) -> str:
+    """Put the known fields of a release or a media request in words, for the debug log."""
+    if len(body) < 2:
+        return ""
+    opcode = struct.unpack_from(">H", body)[0]
+    if opcode == OP_RELEASE:
+        if len(body) < 3:
+            return "release, no cause"
+        return f"release, cause {body[2]} ({_CAUSES.get(body[2], 'unknown')})"
+    if opcode == OP_MEDIA_REQUEST and len(body) >= 4:
+        medium = body[2]
+        name = _MEDIA.get(medium & ~MEDIUM_STOP, f"medium {medium & ~MEDIUM_STOP:#04x}")
+        text = f"media request, {'stop ' if medium & MEDIUM_STOP else ''}{name}, transport {body[3]:#04x}"
+        request = parse_media_request(body)
+        if request is not None:
+            text += f", handle {request[1]:#06x}"
+        if len(body) > 10:
+            text += f", settings {body[10:].hex()}"
+        return text
+    return ""

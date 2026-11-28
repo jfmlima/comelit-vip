@@ -20,6 +20,7 @@ Comelit account, no polling.
 | `binary_sensor.*_power_management_always_on` | The monitor's `pm-always-on` flag. Off means it sleeps between calls. Diagnostic. |
 | `sensor.*_last_connected` | When the link last came up. Diagnostic. |
 | `button.*_reconnect` | Reconnects now. Diagnostic. |
+| `binary_sensor.*_bus_guard` | On while calls to the entrance are refused to spare the shared bus. Diagnostic. |
 
 It can also record a clip on each ring. The panel's own stored recordings
 cannot be read over the protocol.
@@ -164,6 +165,7 @@ your access point reports that the monitor joined the Wi-Fi.
 | Record on ring | off | Save a clip when somebody rings. |
 | Clip length | 15 s | How long that clip runs. |
 | Folder | `comelit_vip` inside Home Assistant's media folder | Where clips are written. Must be a media folder or an allowed path. On Home Assistant OS and in Docker that is `/media/comelit_vip`; in a venv it is `media/comelit_vip` under the configuration directory. |
+| Seconds of call per minute on the shared bus | 45 | How long the relay's own calls may hold the bus within a minute, 5 to 60. |
 | Monitor mode | automatic | Building or Kit. Automatic infers it from `pm-always-on`. |
 | Keep-awake interval | by mode | Seconds of silence before a `server-info` probe, 10 to 240. Empty: 30 in Kit mode, 240 otherwise. |
 | Longest wait between reconnect attempts | by mode | 5 to 600 seconds. Empty: 5 in Building mode, 30 otherwise. |
@@ -177,10 +179,26 @@ thirty seconds after you close the picture.
 
 Measured on a 6741W: one video request buys about 35 seconds of video,
 repeating it buys about 60, and then the panel goes quiet without ending the
-call. The request is repeated every 15 seconds, and a call that has been
-silent for two seconds is ended and started again while anyone is still
-watching, so a live view runs in cycles of about a minute with a gap of a few
-seconds between them.
+call. The request is repeated every 15 seconds.
+
+### The bus guard
+
+The Simplebus riser is shared with the other flats, and a call holds it. So
+the relay does not call at will:
+
+- A call that brings no video within 5 seconds is hung up. Its viewers are
+  disconnected. It is not repeated.
+- A call that ended while somebody still watches is started again at most
+  twice.
+- The relay's calls may hold the bus 45 seconds within any minute. The option
+  **Seconds of call per minute on the shared bus** changes that.
+- A call that fails, or cannot be placed because the panel is busy, starts a
+  cool-down of 30 seconds. It doubles with every failure in a row, up to 10
+  minutes. A call with video ends the row.
+
+While the guard is tripped the stream answers `503` at once and no call is
+placed. The **Bus guard** binary sensor is on, the log has a warning with the
+reason, and the diagnostics hold the counts and the details of the last call.
 
 A call held by this integration does not stop the doorbell: the wall monitor
 still rings, can answer, and can open the door. The panel refuses a new call

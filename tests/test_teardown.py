@@ -7,6 +7,7 @@ import asyncio
 import pytest
 from fake_panel import ENTRANCE, FakePanel, until
 
+from custom_components.comelit_vip.viper.rtp import RtpPacket
 from custom_components.comelit_vip.viper.rtsp import RtspRelay
 from custom_components.comelit_vip.viper.session import ViperSession
 
@@ -107,14 +108,15 @@ async def test_close_no_disconnect_callback(session, panel):
 class FakeCall:
     """Stands in for a video call without a panel behind it."""
 
-    def __init__(self) -> None:
+    def __init__(self, frames: int = 0) -> None:
         self.closed = False
         self.ended = asyncio.Event()
+        self.frames = frames
 
     async def packets(self):
+        for _ in range(self.frames):
+            yield RtpPacket(True, 96, 1, 0, 0, b"\x65\x88")
         await self.ended.wait()
-        return
-        yield  # pragma: no cover - makes this an async generator
 
     async def close(self) -> None:
         self.closed = True
@@ -152,7 +154,7 @@ async def test_ended_call_not_retained():
 
 async def test_abandon_during_restart():
     """The pump holds the lock while it asks for the next call."""
-    first, second = FakeCall(), FakeCall()
+    first, second = FakeCall(frames=1), FakeCall()  # a call with no video is not restarted
     blocked = asyncio.Event()
     started = asyncio.Event()
 

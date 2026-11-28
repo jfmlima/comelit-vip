@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from itertools import count
 
 from .ctp import (
+    CAUSE_BUSY,
     FLAG_ACK,
     FLAG_DATA,
     FLAG_FIN,
@@ -31,6 +32,7 @@ from .ctp import (
     OP_RELEASE,
     CtpPacket,
     build_ctp_packet,
+    describe_body,
     encode_logaddr,
     parse_ctp_packet,
     parse_invite,
@@ -61,7 +63,6 @@ CTP_TIMEOUT = 10.0
 # An unanswered ring keeps a 6741W busy for about a minute and no RELEASE was
 # seen after it; a call that was answered is released with a cause when it ends.
 INBOUND_CALL_TIMEOUT = 120.0
-CAUSE_BUSY = 8
 _REGISTER_TAIL = b"\x10\x0e\x00"
 FIRST_HANDLE = 0x7474
 # First probe after 30 s of silence, then every 10 s, dead after three unanswered.
@@ -201,6 +202,13 @@ class ViperSession:
         self._json_waiters: dict[tuple[int, int], asyncio.Future[dict]] = {}
         self._binary_handlers: dict[int, Callable[[int, bytes], None]] = {}
         self._incoming_channel_handler: Callable[[str, int], None] | None = None
+        # Takes frames on handles nobody claimed, while a call is up. The
+        # panel picks the handle its media arrives on, and not always the one
+        # offered.
+        self._media_sink: Callable[[int, bytes], None] | None = None
+        # Handles of a call that is over, and until when their frames are
+        # dropped: the panel keeps sending for a few seconds after a hang-up.
+        self._muted: dict[int, float] = {}
         self._ctpp_handle: int | None = None
         self._connections: dict[bytes, CtpConnection] = {}
         self._call_tasks: set[asyncio.Task] = set()
@@ -298,6 +306,8 @@ class ViperSession:
             self._binary_handlers.clear()
             self._open_handles.clear()
             self._incoming_channel_handler = None
+            self._media_sink = None
+            self._muted.clear()
             self._ctpp_handle = None
             self._registration = None
             self.registered_at = None
@@ -386,6 +396,12 @@ class ViperSession:
             handler(frame.handle, frame.payload)
             return
 
+        muted_until = self._muted.get(frame.handle)
+        if muted_until is not None:
+            if asyncio.get_running_loop().time() < muted_until:
+                return
+            del self._muted[frame.handle]
+
         if frame.payload[:1] == b"{":
             try:
                 obj = json.loads(frame.payload.decode("utf-8", "replace"))
@@ -399,6 +415,9 @@ class ViperSession:
             else:
                 self.log.debug("unsolicited JSON on handle %#06x: %s", frame.handle, obj)
             return
+        if self._media_sink is not None:
+            self._media_sink(frame.handle, frame.payload)
+            return
         self.log.debug("frame on unknown handle %#06x: %s", frame.handle, frame.payload[:32].hex())
 
     async def _dispatch_ctp(self, payload: bytes) -> None:
@@ -408,7 +427,7 @@ class ViperSession:
             self.log.debug("not a CTP packet (%s): %s", exc, payload.hex())
             return
         self.log.debug(
-            "CTP rx flags=%#04x conn=%s seq=%d ack=%d op=%s %s->%s body=%s",
+            "CTP rx flags=%#04x conn=%s seq=%d ack=%d op=%s %s->%s body=%s %s",
             packet.flags,
             packet.connection.hex(),
             packet.sequence,
@@ -417,6 +436,7 @@ class ViperSession:
             packet.source,
             packet.destination,
             packet.body.hex(),
+            describe_body(packet.body),
         )
         conn = self._connections.get(packet.connection)
         if conn is not None and self._displaces(packet, conn):
@@ -433,6 +453,30 @@ class ViperSession:
             await self._accept_inbound(packet)
             return
         self.log.debug("CTP packet for unknown connection %s", packet.connection.hex())
+        if packet.flags & FLAG_DATA:
+            await self._ack_stray(packet)
+
+    async def _ack_stray(self, packet: CtpPacket) -> None:
+        """Acknowledge data on a connection that is gone, in the panel's own terms.
+
+        The panel repeats a frame until it is acknowledged with its own
+        connection id (top bit flipped) and its own sequence numbers. A call
+        that was closed here still gets the panel's last frames; left
+        unanswered, the panel keeps the call, and the bus, a little longer.
+        """
+        acknowledgement = (packet.sequence + (1 if packet.body else 0)) & 0xFF
+        with contextlib.suppress(ViperError, ValueError):
+            await self.send_ctp(
+                build_ctp_packet(
+                    flags=FLAG_ACK,
+                    connection=peer_connection_id(packet.connection),
+                    sequence=packet.acknowledgement,
+                    acknowledgement=acknowledgement,
+                    body=b"",
+                    source=self.source or packet.destination,
+                    destination=packet.source,
+                )
+            )
 
     def _displaces(self, packet: CtpPacket, conn: CtpConnection) -> bool:
         """Return whether ``packet`` is a new inbound call on an id ``conn`` holds.
@@ -598,6 +642,14 @@ class ViperSession:
             self._binary_handlers.pop(handle, None)
         else:
             self._binary_handlers[handle] = handler
+
+    def set_media_sink(self, sink: Callable[[int, bytes], None] | None) -> None:
+        """Route frames on handles nobody claimed to ``sink``."""
+        self._media_sink = sink
+
+    def mute_handle(self, handle: int, seconds: float) -> None:
+        """Drop frames on ``handle`` for a while, without a word in the log."""
+        self._muted[handle] = asyncio.get_running_loop().time() + seconds
 
     def set_incoming_channel_handler(self, handler: Callable[[str, int], None] | None) -> None:
         """Set the callback for channels the panel opens towards us."""

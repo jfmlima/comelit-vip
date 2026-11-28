@@ -12,6 +12,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from .const import (
+    CONF_CALL_BUDGET,
     CONF_EXPOSE_STREAM,
     CONF_KEEPALIVE_INTERVAL,
     CONF_MONITOR_MODE,
@@ -25,6 +26,7 @@ from .const import (
     CONF_SNAPSHOT_ON_RING,
     CONF_TOKEN,
     CONF_WEB_PORT,
+    DEFAULT_CALL_BUDGET,
     DEFAULT_PORT,
     DEFAULT_RECORD_SECONDS,
     DEFAULT_RTSP_PORT,
@@ -150,4 +152,5 @@ def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
     hub.keepalive_option = float(keepalive) if keepalive else None
     reconnect = entry.options.get(CONF_RECONNECT_MAX)
     hub.reconnect_option = float(reconnect) if reconnect else None
+    hub.call_budget = float(entry.options.get(CONF_CALL_BUDGET, DEFAULT_CALL_BUDGET))
     hub.async_options_changed()

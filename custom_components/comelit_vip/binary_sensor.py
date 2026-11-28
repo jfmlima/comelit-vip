@@ -22,7 +22,10 @@ async def async_setup_entry(
 ) -> None:
     """Set up the connection sensor and the power management sensor."""
     hub = entry.runtime_data
-    async_add_entities([ComelitVipConnection(hub), ComelitVipAlwaysOn(hub)])
+    entities: list[BinarySensorEntity] = [ComelitVipConnection(hub), ComelitVipAlwaysOn(hub)]
+    if hub.relay is not None:
+        entities.append(ComelitVipBusGuard(hub))
+    async_add_entities(entities)
 
 
 class ComelitVipConnection(ComelitVipEntity, BinarySensorEntity):
@@ -94,3 +97,40 @@ class ComelitVipAlwaysOn(ComelitVipEntity, BinarySensorEntity):
             "keepalive_interval": hub.keepalive_interval,
             "reconnect_max": hub.reconnect_max,
         }
+
+
+class ComelitVipBusGuard(ComelitVipEntity, BinarySensorEntity):
+    """On while the bus guard refuses calls to the entrance.
+
+    It trips when a call brings no video, cannot be placed, is restarted too
+    often, or when the calls of the last minute used up their time. The bus
+    is shared with the other flats.
+    """
+
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "bus_guard"
+
+    def __init__(self, hub: ComelitVipHub) -> None:
+        """Initialize the entity."""
+        super().__init__(hub, "bus_guard")
+
+    @property
+    def available(self) -> bool:
+        """Return True: the guard matters whatever the link does."""
+        return True
+
+    @property
+    def is_on(self) -> bool:
+        """Return whether calls are refused for now."""
+        return bool(self.hub.guard_report().get("tripped"))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return why it tripped and what the calls have cost."""
+        report = self.hub.guard_report()
+        return {key: report.get(key) for key in ("last_trip", "trips", "blocked_seconds", "calls", "call_seconds")}
+
+    def _handle_hub_event(self, kind: str, data: dict) -> None:
+        if kind in ("guard", "connection"):
+            self.async_write_ha_state()

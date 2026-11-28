@@ -55,13 +55,15 @@
           "snapshot_on_ring": "Scatta una foto quando qualcuno suona",
           "keepalive_interval": "Intervallo di keep-alive in secondi (vuoto: secondo la modalità)",
           "reconnect_max": "Attesa massima tra i tentativi di riconnessione in secondi (vuoto: secondo la modalità)",
-          "monitor_mode": "Modalità del monitor (DIP switch S3-1)"
+          "monitor_mode": "Modalità del monitor (DIP switch S3-1)",
+          "call_budget": "Secondi di chiamata al minuto sul bus condiviso"
         },
         "data_description": {
           "expose_stream": "Spento: solo Home Assistant può aprire lo stream. Acceso: qualsiasi dispositivo in rete può farlo, e ogni stream aperto tiene una chiamata sul citofono, durante la quale il monitor a parete non si può usare.",
           "keepalive_interval": "Dopo questi secondi senza notizie dal monitor, Home Assistant gli chiede lo stato. Vuoto: 30 secondi in modalità Kit, 240 altrimenti. Nessun intervallo tiene sveglio un monitor in modalità Building.",
           "reconnect_max": "L'attesa parte da 5 secondi e raddoppia fino a questo valore. Vuoto: 5 secondi in modalità Building, così Home Assistant torna entro la durata di una chiamata, 30 altrimenti. Un pulsante porta o attuatore premuto a connessione assente riconnette subito.",
-          "monitor_mode": "In modalità Building il monitor spegne il Wi-Fi in standby e si risveglia solo per una chiamata o un tocco. Apriporta, attuatori e video dal vivo funzionano allora solo durante una chiamata o subito dopo. In modalità Kit resta in rete. Automatico deduce la modalità dal valore pm-always-on riferito dal monitor: spento è considerato Building."
+          "monitor_mode": "In modalità Building il monitor spegne il Wi-Fi in standby e si risveglia solo per una chiamata o un tocco. Apriporta, attuatori e video dal vivo funzionano allora solo durante una chiamata o subito dopo. In modalità Kit resta in rete. Automatico deduce la modalità dal valore pm-always-on riferito dal monitor: spento è considerato Building.",
+          "call_budget": "Le chiamate che Home Assistant avvia per uno spettatore possono occupare il bus per questo tempo in un minuto. Una chiamata senza video non viene mai ripetuta."
         }
       }
     }
@@ -100,6 +102,9 @@
       },
       "always_on": {
         "name": "Alimentazione sempre attiva"
+      },
+      "bus_guard": {
+        "name": "Protezione del bus"
       }
     },
     "sensor": {

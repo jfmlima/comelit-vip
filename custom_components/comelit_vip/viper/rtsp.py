@@ -14,6 +14,7 @@ import contextlib
 import logging
 import secrets
 import struct
+from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 
 from .call import VideoCall
@@ -42,7 +43,75 @@ MAX_WRITE_BUFFER = 1 << 20
 # Timestamp gap between one call's last packet and the next call's first.
 RESTART_GAP = CLOCK_RATE // 10
 
+# The bus is shared with the other flats, and a call holds it. What a viewer
+# may cost: this many restarts of a call that ended, and this many seconds of
+# call per minute. A call that fails, or brings no video, starts a cool-down
+# that doubles each time, so that nothing here can loop.
+MAX_RESTARTS = 2
+CALL_BUDGET = 45.0
+BUDGET_WINDOW = 60.0
+COOLDOWN = 30.0
+COOLDOWN_MAX = 600.0
+
 CallFactory = Callable[[str], Awaitable[VideoCall]]
+
+
+class BusGuard:
+    """Limits how much of the shared bus the relay's calls may take."""
+
+    def __init__(self, logger: logging.Logger | None = None) -> None:
+        self.log = logger or _LOGGER
+        self.restarts = MAX_RESTARTS
+        self.budget = CALL_BUDGET
+        self.trips = 0
+        self.last_trip = ""
+        self.blocked_until = 0.0
+        self.calls = 0
+        self.call_seconds = 0.0
+        self.on_trip: Callable[[], None] | None = None
+        self._strikes = 0
+        self._recent: deque[tuple[float, float]] = deque()
+
+    def used(self, now: float) -> float:
+        """Return the seconds of call within the last window."""
+        while self._recent and self._recent[0][1] <= now - BUDGET_WINDOW:
+            self._recent.popleft()
+        return sum(end - max(start, now - BUDGET_WINDOW) for start, end in self._recent)
+
+    def remaining(self, now: float) -> float:
+        """Return the seconds of call still allowed now."""
+        return max(0.0, self.budget - self.used(now))
+
+    def tripped(self, now: float) -> bool:
+        """Return whether calls are refused for now."""
+        return now < self.blocked_until
+
+    def refusal(self, now: float) -> str | None:
+        """Return why a call may not start now, or None if it may."""
+        if self.tripped(now):
+            return f"bus guard: {self.last_trip}; no call for another {self.blocked_until - now:.0f} s"
+        if self.remaining(now) <= 0:
+            return f"bus guard: {self.budget:.0f} s of call per minute are used up"
+        return None
+
+    def record(self, start: float, end: float, *, good: bool) -> None:
+        """Count a call that is over. A good one, with video, ends the row of failures."""
+        self.calls += 1
+        self.call_seconds += end - start
+        self._recent.append((start, end))
+        if good:
+            self._strikes = 0
+
+    def trip(self, now: float, reason: str) -> None:
+        """Refuse calls for a while; twice as long as the last time in a row."""
+        self._strikes += 1
+        cooldown = min(COOLDOWN * 2 ** min(self._strikes - 1, 10), COOLDOWN_MAX)
+        self.blocked_until = now + cooldown
+        self.trips += 1
+        self.last_trip = reason
+        self.log.warning("bus guard tripped: %s. No call to the entrance for %.0f s", reason, cooldown)
+        if self.on_trip is not None:
+            self.on_trip()
 
 
 class RelayBusyError(Exception):
@@ -121,6 +190,7 @@ class _Episode:
         self.call: VideoCall | None = None
         self.ready = asyncio.Event()
         self.failure: Exception | None = None
+        self.frames = 0
 
 
 class RtspRelay:
@@ -155,6 +225,7 @@ class RtspRelay:
         self._sps: dict[str, bytes] = {}
         self._pps: dict[str, bytes] = {}
         self._generation = 0
+        self.guard = BusGuard(self.log)
 
     @property
     def viewers(self) -> int:
@@ -245,10 +316,26 @@ class RtspRelay:
             await end_task(episode.task)
 
     async def _serve(self, episode: _Episode) -> None:
-        """Own the episode's calls, from the first dial to the last viewer gone."""
+        """Own the episode's calls, from the first dial to the last viewer gone.
+
+        Every dial passes the bus guard. A call that ends by itself is
+        restarted only if it brought video, and only so often; otherwise the
+        viewers are dropped. Nothing here dials in a loop.
+        """
+        loop = asyncio.get_running_loop()
         dialled = False
+        restarts = 0
+        failed = False
         try:
             while True:
+                refusal = self.guard.refusal(loop.time())
+                if refusal is not None:
+                    if not dialled:
+                        episode.failure = RelayBusyError(refusal)
+                    else:
+                        self.log.warning("not restarting the video call towards %s: %s", episode.target, refusal)
+                    failed = True
+                    return
                 self.log.debug("starting video call towards %s for %d client(s)", episode.target, len(self._clients))
                 try:
                     call = await self._call_factory(episode.target)
@@ -259,19 +346,38 @@ class RtspRelay:
                         episode.failure = err
                     else:
                         self.log.warning("could not restart the video call towards %s: %s", episode.target, err)
+                    failed = True
+                    self.guard.trip(loop.time(), f"the call towards {episode.target} could not be placed ({err})")
                     return
                 finally:
                     dialled = True
                     episode.ready.set()
                 episode.call = call
+                episode.frames = 0
                 self._generation += 1
-                left = await self._relay_call(call, episode.target)
+                started = loop.time()
+                outcome = await self._relay_call(call, episode, self.guard.remaining(started))
+                ended = loop.time()
                 episode.call = None
                 with contextlib.suppress(Exception):
                     await call.close()
-                if left or self.viewers == 0:
+                self.guard.record(started, ended, good=episode.frames > 0)
+                if outcome == "left" or self.viewers == 0:
                     return
-                self.log.debug("video call ended; restarting for %d viewer(s)", self.viewers)
+                failed = True
+                reason = getattr(call, "end_reason", "") or "the call ended"
+                if episode.frames == 0:
+                    self.guard.trip(ended, f"the call towards {episode.target} brought no video ({reason})")
+                    return
+                if outcome == "budget":
+                    self.guard.trip(ended, f"{self.guard.budget:.0f} s of call per minute are used up")
+                    return
+                if restarts >= self.guard.restarts:
+                    self.guard.trip(ended, f"the call towards {episode.target} ended {restarts + 1} times for one viewer")
+                    return
+                failed = False
+                restarts += 1
+                self.log.debug("video call ended (%s); restart %d for %d viewer(s)", reason, restarts, self.viewers)
         finally:
             episode.ready.set()
             if episode.call is not None:
@@ -280,16 +386,21 @@ class RtspRelay:
                 episode.call = None
             if self._episode is episode:
                 self._episode = None
+            if failed:
+                # A viewer left connected would wait on a stream that is over.
+                for client in list(self._clients):
+                    if client.playing:
+                        self._drop(client)
 
-    async def _relay_call(self, call: VideoCall, target: str) -> bool:
-        """Relay one call until it ends or the clients leave.
+    async def _relay_call(self, call: VideoCall, episode: _Episode, budget: float) -> str:
+        """Relay one call until it ends, the clients leave, or its time on the bus is used up.
 
-        Returns whether the clients left; the panel ending the call otherwise.
+        Returns ``"left"``, ``"ended"`` or ``"budget"``.
         """
-        pump = asyncio.create_task(self._pump(call, target), name="comelit_vip.rtsp_pump")
+        pump = asyncio.create_task(self._pump(call, episode), name="comelit_vip.rtsp_pump")
         idle = asyncio.create_task(self._wait_idle(), name="comelit_vip.rtsp_idle")
         try:
-            done, _ = await asyncio.wait({pump, idle}, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait({pump, idle}, timeout=budget, return_when=asyncio.FIRST_COMPLETED)
         finally:
             # Cancel both before awaiting either: awaiting the first can raise
             # this task's own cancellation, and the second must not outlive it.
@@ -297,13 +408,16 @@ class RtspRelay:
             idle.cancel()
             await end_task(pump)
             await end_task(idle)
-        return idle in done
+        if idle in done:
+            return "left"
+        return "ended" if pump in done else "budget"
 
-    async def _pump(self, call: VideoCall, target: str) -> None:
+    async def _pump(self, call: VideoCall, episode: _Episode) -> None:
         """Move packets to the playing clients until the call ends."""
         try:
             async for packet in call.packets():
-                self._remember_parameter_sets(target, packet)
+                episode.frames += 1
+                self._remember_parameter_sets(episode.target, packet)
                 self._fan_out(packet)
         except asyncio.CancelledError:
             raise

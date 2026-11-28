@@ -33,6 +33,7 @@ from .ctp import (
     OP_RELEASE,
     OP_SETUP_ACK,
     encode_logaddr,
+    parse_media_request,
 )
 from .rtp import RtpPacket, parse_rtp_packet
 from .session import CtpConnection, ViperError, ViperSession, ViperTimeoutError
@@ -56,7 +57,13 @@ VIDEO_QUEUE_SIZE = 512
 # A 6741W sends about 36 s of video per media request, about 60 s per call if
 # the request is repeated, and then nothing, with no RELEASE.
 MEDIA_REFRESH = 15.0
-MEDIA_START_TIMEOUT = 10.0
+# A call that brings no media this soon is hung up: it holds the shared bus
+# for nothing.
+MEDIA_START_TIMEOUT = 5.0
+# The panel keeps sending for a few seconds after a hang-up. Those frames
+# belong to no call and must not reach the next one.
+LATE_MEDIA = 5.0
+AUDIO_PAYLOAD_TYPES = (0, 8)  # G.711; not relayed yet
 MEDIA_SILENCE = 2.0
 _MEDIA_POLL = 0.2
 
@@ -87,6 +94,14 @@ class VideoCall:
         self._video_q: asyncio.Queue[RtpPacket | None] = asyncio.Queue(maxsize=VIDEO_QUEUE_SIZE)
         self._video_handles: set[int] = set()
         self._closed = False
+        # What the call did, for the bus guard and the diagnostics.
+        self.frames = 0
+        self.audio_frames = 0
+        self.media_handles: set[int] = set()
+        self.tx_handle: int | None = None
+        self.released = False  # the panel ended the call
+        self.release_cause: int | None = None
+        self.end_reason = ""
         self._watcher: asyncio.Task | None = None
         self._media_watcher: asyncio.Task | None = None
         self._refresher: asyncio.Task | None = None
@@ -134,15 +149,21 @@ class VideoCall:
             self.media_handle = (self.video_handle + 1) & 0xFFFF
             self.session.reserve_handle(self.media_handle)
             self._video_handles = {self.video_handle, self.media_handle}
+            # Listen before asking: media must not arrive at a handle nobody
+            # reads. And listen everywhere: the panel chooses the handle, and
+            # a frame it sends elsewhere is still this call's.
+            for handle in (self.audio_handle, self.video_handle, self.media_handle):
+                self.session.set_binary_handler(handle, self._on_media)
+            self.session.set_media_sink(self._on_media)
 
             await conn.send(_AUDIO_OFFER + struct.pack("<H", self.audio_handle) + b"\x00\x00", FLAG_DATA)
             with contextlib.suppress(ViperTimeoutError):
-                await conn.wait(opcode=OP_MEDIA_REQUEST, timeout=timeout)
+                reply = await conn.wait(opcode=OP_MEDIA_REQUEST, timeout=timeout)
+                request = parse_media_request(reply.body)
+                if request is not None:
+                    self.tx_handle = request[1]  # where the panel wants our audio
 
             await self._request_video()
-
-            for handle in (self.audio_handle, self.video_handle, self.media_handle):
-                self.session.set_binary_handler(handle, self._on_media)
             self._watcher = asyncio.create_task(self._watch_release(), name="comelit_vip.call_watch")
             self._media_watcher = asyncio.create_task(self._watch_media(), name="comelit_vip.call_media")
             self._refresher = asyncio.create_task(self._refresh_video(), name="comelit_vip.call_refresh")
@@ -159,13 +180,26 @@ class VideoCall:
         self.session.set_binary_handler(handle, self._on_media)
 
     def _on_media(self, handle: int, payload: bytes) -> None:
-        if handle not in self._video_handles:
+        if self._closed:
             return
         try:
             packet = parse_rtp_packet(payload)
         except ValueError:
             return
         self._last_media = asyncio.get_running_loop().time()
+        if handle not in self.media_handles:
+            self.media_handles.add(handle)
+            self.log.debug(
+                "media on handle %#06x, payload type %d (offered: audio %s, video %s)",
+                handle,
+                packet.payload_type,
+                f"{self.audio_handle:#06x}" if self.audio_handle is not None else None,
+                f"{self.video_handle:#06x}" if self.video_handle is not None else None,
+            )
+        if packet.payload_type in AUDIO_PAYLOAD_TYPES:
+            self.audio_frames += 1
+            return
+        self.frames += 1
         if self._video_q.full():
             with contextlib.suppress(asyncio.QueueEmpty):
                 self._video_q.get_nowait()
@@ -181,7 +215,12 @@ class VideoCall:
             while True:
                 packet = await conn.wait(timeout=3600)
                 if packet.opcode == OP_RELEASE or packet.is_fin:
-                    self.log.debug("panel released the video call")
+                    self.released = True
+                    self.release_cause = packet.release_cause
+                    self.end_reason = f"the panel released the call (cause {self.release_cause})"
+                    self.log.debug(
+                        "panel released the video call, cause %s, after %d video frame(s)", self.release_cause, self.frames
+                    )
                     break
         except ViperTimeoutError, ViperError:
             return
@@ -219,7 +258,8 @@ class VideoCall:
                     break
             elif now - self._last_media > MEDIA_SILENCE:
                 break
-        self.log.debug("no video from %s; treating the call as over", self.target)
+        self.end_reason = self.end_reason or ("no media arrived" if self._last_media is None else "the media stopped")
+        self.log.debug("%s from %s; treating the call as over", self.end_reason, self.target)
         self._signal_end()
 
     # ------------------------------------------------------------------ media
@@ -249,6 +289,7 @@ class VideoCall:
         if not self._closed:
             self._closed = True
             self.session.set_incoming_channel_handler(None)
+            self.session.set_media_sink(None)
             conn, self.conn = self.conn, None
             handles = [
                 handle
@@ -263,8 +304,9 @@ class VideoCall:
             ]
             self.audio_handle = self.video_handle = self.media_handle = None
             self.remote_media_handle = self.udp_handle = None
-            for handle in handles:
+            for handle in {*handles, *self.media_handles}:
                 self.session.set_binary_handler(handle, None)
+                self.session.mute_handle(handle, LATE_MEDIA)
             if conn is not None:
                 self.session.release_connection(conn)
             self._release_conn = conn
@@ -276,7 +318,11 @@ class VideoCall:
         self._watcher = self._media_watcher = self._refresher = None
         if self._release_conn is not None:
             with contextlib.suppress(ViperError, OSError, ConnectionError):
-                await self._release_conn.send(struct.pack(">HB", OP_RELEASE, 0), FLAG_DATA)
+                if self.released:
+                    # The panel ended the call; a FIN answers that. A RELEASE of our own would be a second hang-up.
+                    await self._release_conn.fin()
+                else:
+                    await self._release_conn.send(struct.pack(">HB", OP_RELEASE, 0), FLAG_DATA)
             self._release_conn = None
         while self._pending_handles:
             with contextlib.suppress(ViperError, OSError, ConnectionError):

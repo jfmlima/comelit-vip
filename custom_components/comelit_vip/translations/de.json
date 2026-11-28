@@ -20,6 +20,9 @@
       },
       "always_on": {
         "name": "Energieverwaltung immer an"
+      },
+      "bus_guard": {
+        "name": "Bus-Schutz"
       }
     },
     "button": {

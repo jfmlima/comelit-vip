@@ -12,6 +12,7 @@ from pathlib import Path
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.event import async_call_later
 
 from .const import (
     AUTH_FAILURES_BEFORE_REAUTH,
@@ -19,6 +20,7 @@ from .const import (
     BUS_EVENT,
     CONF_PANEL_CACHE,
     CONNECTION_MAX_AGE,
+    DEFAULT_CALL_BUDGET,
     DEFAULT_RECONNECT_MAX,
     DEFAULT_RECORD_DIRNAME,
     DEFAULT_RECORD_SECONDS,
@@ -127,6 +129,9 @@ class ComelitVipHub:
         self.server_info: dict | None = None
         # Keep-awake and recovery. None takes the default of the mode.
         self.keepalive_option: float | None = None
+        self.call_budget: float = DEFAULT_CALL_BUDGET
+        self.last_call: VideoCall | None = None
+        self._guard_timer: Callable[[], None] | None = None
         self.reconnect_option: float | None = None
         # What the link has been through, for the sensors and the diagnostics.
         self.connects = 0
@@ -231,12 +236,17 @@ class ComelitVipHub:
             except OSError as err:
                 _LOGGER.error("no video: the RTSP relay could not listen on port %s (%s)", self.rtsp_port, err)
             else:
+                relay.guard.budget = self.call_budget
+                relay.guard.on_trip = self._on_guard_trip
                 self.relay = relay
         self._supervisor = asyncio.create_task(self._supervise(), name="comelit_vip.link")
 
     async def async_shutdown(self) -> None:
         """Stop everything this entry owns."""
         self._stopping = True
+        if self._guard_timer is not None:
+            self._guard_timer()
+            self._guard_timer = None
         supervisor, self._supervisor = self._supervisor, None
         if supervisor is not None:
             await end_task(supervisor)
@@ -664,8 +674,59 @@ class ComelitVipHub:
             self._urgent_until = 0.0
 
     @callback
+    def _on_guard_trip(self) -> None:
+        """Show the bus guard as tripped, and as clear again when its cool-down is over."""
+        self._notify("guard", {})
+        if self.relay is None:
+            return
+        remaining = self.relay.guard.blocked_until - asyncio.get_running_loop().time()
+        if self._guard_timer is not None:
+            self._guard_timer()
+        self._guard_timer = async_call_later(self.hass, max(remaining, 0) + 0.5, self._on_guard_clear)
+
+    @callback
+    def _on_guard_clear(self, _now: datetime) -> None:
+        self._guard_timer = None
+        self._notify("guard", {})
+
+    def guard_report(self) -> dict:
+        """Return what the bus guard has seen, for the diagnostics and its sensor."""
+        if self.relay is None:
+            return {}
+        guard = self.relay.guard
+        now = asyncio.get_running_loop().time()
+        call = self.last_call
+        return {
+            "tripped": guard.tripped(now),
+            "trips": guard.trips,
+            "last_trip": guard.last_trip or None,
+            "blocked_seconds": round(max(guard.blocked_until - now, 0.0), 1),
+            "calls": guard.calls,
+            "call_seconds": round(guard.call_seconds, 1),
+            "call_seconds_last_minute": round(guard.used(now), 1),
+            "budget_per_minute": guard.budget,
+            "restarts_per_viewer": guard.restarts,
+            "last_call": None
+            if call is None
+            else {
+                "target": call.target,
+                "video_frames": call.frames,
+                "audio_frames": call.audio_frames,
+                "offered_audio_handle": call.audio_handle,
+                "offered_video_handle": call.video_handle,
+                "media_arrived_on": sorted(call.media_handles),
+                "panel_audio_handle": call.tx_handle,
+                "released_by_panel": call.released,
+                "release_cause": call.release_cause,
+                "end_reason": call.end_reason or None,
+            },
+        }
+
+    @callback
     def async_options_changed(self) -> None:
         """Let the supervisor and the entities see changed options."""
+        if self.relay is not None:
+            self.relay.guard.budget = self.call_budget
         self._changed.set()
         self._notify("connection", {"available": self.available})
 
@@ -693,6 +754,7 @@ class ComelitVipHub:
         if self.config is None or not self.config.is_entrance(target):
             raise ViperError(f"{target} is not an entrance panel in the configuration")
         call = VideoCall(self.session, target, logger=logging.getLogger(f"{__package__}.call"))
+        self.last_call = call
         await call.open()
         return call
 

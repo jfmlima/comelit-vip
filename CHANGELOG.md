@@ -4,7 +4,31 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
 ## Unreleased
 
+### Fixed
+
+- Video of a call was dropped as "frame on unknown handle". The panel picks
+  the handle its media arrives on. The call now listens before it asks for
+  media and takes RTP on any handle nobody else claimed.
+- The relay no longer calls the entrance again and again while a viewer is
+  connected. Seen on a 6741W in Kit mode: the panel released each call, the
+  relay called again at once, and the shared bus stayed busy.
+- A call released by the panel is answered with a FIN, not with a second
+  release. Frames the panel still sends on a call that is closed are
+  acknowledged in its own terms, and late media of a closed call is dropped
+  for 5 s instead of being logged or reaching the next call.
+
 ### Added
+
+- Bus guard. A call that brings no video, or cannot be placed, is not
+  repeated. A call that ended is restarted at most twice per viewer. The
+  relay's calls may hold the bus 45 s per minute (option, 5 to 60). Each
+  failure starts a cool-down of 30 s that doubles up to 10 minutes. A trip is
+  logged as a warning, shown by the **Bus guard** binary sensor and counted in
+  the diagnostics, with the handles and the release cause of the last call.
+- A call that brings no media within 5 s is hung up and its viewers are
+  dropped.
+- The debug log puts releases (`0x000E`, with the cause) and media requests
+  (`0x0011`, with medium, transport and handle) in words.
 
 - Monitor mode. The integration reads the monitor's `pm-always-on` flag and
   infers Building mode (the monitor sleeps between calls) or Kit mode from it.

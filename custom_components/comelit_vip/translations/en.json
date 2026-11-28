@@ -55,13 +55,15 @@
           "snapshot_on_ring": "Take a picture when somebody rings",
           "keepalive_interval": "Keep-awake interval in seconds (empty: by mode)",
           "reconnect_max": "Longest wait between reconnect attempts in seconds (empty: by mode)",
-          "monitor_mode": "Monitor mode (DIP switch S3-1)"
+          "monitor_mode": "Monitor mode (DIP switch S3-1)",
+          "call_budget": "Seconds of call per minute on the shared bus"
         },
         "data_description": {
           "expose_stream": "Off, only Home Assistant can open the stream. On, any device on the network can, and each open stream holds a call on the panel, during which the wall monitor cannot be used.",
           "keepalive_interval": "After this many seconds without a word from the monitor, Home Assistant asks it for its status. Empty: 30 seconds in Kit mode, 240 otherwise. No interval keeps a monitor in Building mode awake.",
           "reconnect_max": "The wait starts at 5 seconds and doubles up to this value. Empty: 5 seconds in Building mode, so that Home Assistant is back within the length of a call, 30 otherwise. A door or actuator button pressed while the connection is down reconnects at once.",
-          "monitor_mode": "In Building mode the monitor switches its Wi-Fi off in standby and wakes only for a call or a touch. Door release, actuators and live view then work only during or right after a call. In Kit mode it stays on the network. Automatic infers the mode from the pm-always-on flag the monitor reports: off is taken as Building mode."
+          "monitor_mode": "In Building mode the monitor switches its Wi-Fi off in standby and wakes only for a call or a touch. Door release, actuators and live view then work only during or right after a call. In Kit mode it stays on the network. Automatic infers the mode from the pm-always-on flag the monitor reports: off is taken as Building mode.",
+          "call_budget": "Calls that Home Assistant places for a viewer may hold the bus this long within one minute. A call that brings no video is never repeated."
         }
       }
     }
@@ -100,6 +102,9 @@
       },
       "always_on": {
         "name": "Power management always on"
+      },
+      "bus_guard": {
+        "name": "Bus guard"
       }
     },
     "sensor": {

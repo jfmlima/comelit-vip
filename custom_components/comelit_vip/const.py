@@ -20,6 +20,11 @@ CONF_RECORD_PATH: Final = "record_path"
 CONF_KEEPALIVE_INTERVAL: Final = "keepalive_interval"
 CONF_RECONNECT_MAX: Final = "reconnect_max"
 CONF_MONITOR_MODE: Final = "monitor_mode"
+CONF_CALL_BUDGET: Final = "call_budget"
+# Seconds per minute the relay's own calls may hold the shared bus.
+DEFAULT_CALL_BUDGET: Final = 45
+MIN_CALL_BUDGET: Final = 5
+MAX_CALL_BUDGET: Final = 60
 # The address books from the last connection, kept in the entry so that the
 # entities exist while the monitor is off the network.
 CONF_PANEL_CACHE: Final = "panel_cache"

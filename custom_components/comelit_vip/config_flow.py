@@ -23,6 +23,7 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import (
+    CONF_CALL_BUDGET,
     CONF_EXPOSE_STREAM,
     CONF_KEEPALIVE_INTERVAL,
     CONF_MONITOR_MODE,
@@ -36,14 +37,17 @@ from .const import (
     CONF_TOKEN,
     CONF_USER_SLOT,
     CONF_WEB_PORT,
+    DEFAULT_CALL_BUDGET,
     DEFAULT_PORT,
     DEFAULT_RECORD_SECONDS,
     DEFAULT_RTSP_PORT,
     DEFAULT_WEB_PASSWORD,
     DEFAULT_WEB_PORT,
     DOMAIN,
+    MAX_CALL_BUDGET,
     MAX_KEEPALIVE_INTERVAL,
     MAX_RECONNECT_MAX,
+    MIN_CALL_BUDGET,
     MIN_KEEPALIVE_INTERVAL,
     MIN_RECONNECT_MAX,
     MODE_AUTO,
@@ -228,6 +232,7 @@ class ComelitVipOptionsFlow(OptionsFlow):
         if user_input is not None:
             user_input[CONF_RECORD_SECONDS] = int(user_input[CONF_RECORD_SECONDS])
             user_input[CONF_RTSP_PORT] = int(user_input[CONF_RTSP_PORT])
+            user_input[CONF_CALL_BUDGET] = int(user_input[CONF_CALL_BUDGET])
             # Left empty, these two take the default of the monitor's mode.
             for key in (CONF_KEEPALIVE_INTERVAL, CONF_RECONNECT_MAX):
                 if user_input.get(key) is None:
@@ -257,6 +262,15 @@ class ComelitVipOptionsFlow(OptionsFlow):
                         options=[MODE_AUTO, MODE_BUILDING, MODE_KIT],
                         mode=SelectSelectorMode.DROPDOWN,
                         translation_key=CONF_MONITOR_MODE,
+                    )
+                ),
+                vol.Optional(CONF_CALL_BUDGET, default=options.get(CONF_CALL_BUDGET, DEFAULT_CALL_BUDGET)): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_CALL_BUDGET,
+                        max=MAX_CALL_BUDGET,
+                        step=1,
+                        mode=NumberSelectorMode.BOX,
+                        unit_of_measurement="s",
                     )
                 ),
                 vol.Optional(

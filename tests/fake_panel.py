@@ -69,6 +69,16 @@ class FakePanel:
     def __init__(self) -> None:
         self.host = "127.0.0.1"
         self.port = 0
+        # The call setup seen on a 6741W in Kit mode (firmware 2.1.3): its
+        # capabilities, an audio request naming a handle of its own, RTP with
+        # payload type 99, and video that starts the moment the audio offer
+        # arrives, on the handle after the one the client will offer for video.
+        self.kit_sequence = False
+        self.early_video = 0
+        self.panel_handle = 0x8411
+        self.call_releases: list[int] = []
+        # Every empty packet from the client: (flags, connection, sequence, acknowledgement).
+        self.ack_log: list[tuple[int, bytes, int, int]] = []
         # Added to what ``get-configuration`` returns.
         self.extra_configuration: dict = {}
         self.channels: dict[int, str] = {}
@@ -178,12 +188,21 @@ class FakePanel:
         """End a call the panel raised."""
         await self._send_ctp(connection, struct.pack(">HB", OP_RELEASE, cause), FLAG_DATA)
 
-    async def push_video(self, payload: bytes = b"\x65\x88", *, sequence: int = 1, timestamp: int = 3000) -> None:
-        """Send one RTP packet on the handle the client is listening on."""
-        if self.media_handle is None:
+    async def push_video(
+        self,
+        payload: bytes = b"\x65\x88",
+        *,
+        sequence: int = 1,
+        timestamp: int = 3000,
+        payload_type: int = 96,
+        handle: int | None = None,
+    ) -> None:
+        """Send one RTP packet on the handle the client is listening on, or on ``handle``."""
+        handle = self.media_handle if handle is None else handle
+        if handle is None:
             raise RuntimeError("the client has not opened its media channels")
-        header = struct.pack(">BBHII", 0x80, 0x80 | 96, sequence, timestamp, 0x11223344)
-        await self._send(self.media_handle, header + payload)
+        header = struct.pack(">BBHII", 0x80, 0x80 | payload_type, sequence, timestamp, 0x11223344)
+        await self._send(handle, header + payload)
 
     async def renew_registration(self) -> None:
         """Repeat the registration answer; the client should answer with a FIN. A 6741W never does this."""
@@ -280,6 +299,7 @@ class FakePanel:
         if not packet.body:
             # An ack or a FIN; counted so tests can see the client answered.
             self.acks += 1
+            self.ack_log.append((packet.flags, packet.connection, packet.sequence, packet.acknowledgement))
             return
         if packet.opcode == OP_REGISTER:
             self.registrations += 1
@@ -291,6 +311,7 @@ class FakePanel:
             return
         if packet.opcode == OP_RELEASE:
             self.releases += 1
+            self.call_releases.append(packet.body[2] if len(packet.body) > 2 else -1)
             return
         if packet.opcode in (OP_OPEN_DOOR, OP_OPEN_ACTUATOR):
             if packet.opcode == OP_OPEN_ACTUATOR:
@@ -318,27 +339,49 @@ class FakePanel:
             if not self.answer_call:
                 return
             self.call_connection = answer
+            self.media_requests = 0
             await self._send_ctp(answer, struct.pack(">H", OP_INVITE) + b"\x00" * 30, FLAG_DATA)
             return
         if packet.opcode == OP_CAPABILITIES:
-            await self._send_ctp(answer, struct.pack(">H", OP_CAPABILITIES) + b"\x00" * 6, FLAG_DATA)
+            caps = bytes.fromhex("50033b000000") if self.kit_sequence else b"\x00" * 6
+            await self._send_ctp(answer, struct.pack(">H", OP_CAPABILITIES) + caps, FLAG_DATA)
             await self._send_ctp(answer, struct.pack(">H", OP_SETUP_ACK) + b"\x00" * 6, FLAG_DATA)
             return
         if packet.opcode == OP_MEDIA_REQUEST:
             self.media_requests += 1
             # Only the audio offer (the first) is answered; the client expects no answer to the video one.
             if self.media_requests == 1:
-                await self._send_ctp(answer, struct.pack(">H", OP_MEDIA_REQUEST) + b"\x00" * 6, FLAG_DATA)
+                if not self.kit_sequence:
+                    await self._send_ctp(answer, struct.pack(">H", OP_MEDIA_REQUEST) + b"\x00" * 6, FLAG_DATA)
+                    return
+                # The video goes to the handle two after the audio one: the
+                # client opens its video channel right after its audio channel.
+                audio = struct.unpack_from("<H", packet.body, 8)[0]
+                self.media_handle = (audio + 2) & 0xFFFF
+                for number in range(self.early_video):
+                    await self.push_video(b"\x67early" if number == 0 else b"\x65early", sequence=number, payload_type=99)
+                body = bytes.fromhex("0011180200000000") + struct.pack("<H", self.panel_handle)
+                self.panel_handle += 1
+                await self._send_ctp(answer, body, FLAG_DATA)
 
     # ------------------------------------------------------------------ writing
-    async def _send_ctp(self, connection: bytes, body: bytes, flags: int, *, source_raw: bytes | None = None) -> None:
+    async def _send_ctp(
+        self,
+        connection: bytes,
+        body: bytes,
+        flags: int,
+        *,
+        source_raw: bytes | None = None,
+        sequence: int = 1,
+        acknowledgement: int = 1,
+    ) -> None:
         if self.ctpp_handle is None:
             raise RuntimeError("the client has not opened CTPP")
         packet = build_ctp_packet(
             flags=flags,
             connection=connection,
-            sequence=1,
-            acknowledgement=1,
+            sequence=sequence,
+            acknowledgement=acknowledgement,
             body=body,
             source=ENTRANCE,
             destination=OUR_ADDRESS,
