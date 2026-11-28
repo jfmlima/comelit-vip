@@ -20,6 +20,9 @@ CONF_RECORD_PATH: Final = "record_path"
 CONF_KEEPALIVE_INTERVAL: Final = "keepalive_interval"
 CONF_RECONNECT_MAX: Final = "reconnect_max"
 CONF_MONITOR_MODE: Final = "monitor_mode"
+# The address books from the last connection, kept in the entry so that the
+# entities exist while the monitor is off the network.
+CONF_PANEL_CACHE: Final = "panel_cache"
 
 # How the monitor is installed, set by DIP switch S3-1 on a 6741W. In Building
 # mode it draws 0.1 W in standby: the Wi-Fi is off until a call or a touch

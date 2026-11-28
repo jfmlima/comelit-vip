@@ -132,6 +132,7 @@ async def test_auth_failures_reset(hass, panel, monkeypatch):
     asked = []
     hub = ComelitVipHub(hass, "entry", host=panel.host, token="t" * 32, port=panel.port, rtsp_port=0)
     monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda entry_id: _FakeEntry(asked))
+    monkeypatch.setattr(hub, "_remember", lambda: None)  # the stand-in entry holds no data
     real_connect = hub._connect
     monkeypatch.setattr(hub, "_connect", _raise_auth)
     await hub._raise_link()

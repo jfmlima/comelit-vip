@@ -115,6 +115,7 @@ call still rings.
 | Fast reconnect | 5, 10, 20, 30 s; 5 s flat in Building mode | added | any | The cap is an option. |
 | Storm of closes by the panel | three within two minutes | added | any | Logged with its likely cause. Told apart from a rejected token. |
 | Connection state, last connected | | added | any | Binary sensor and sensor, diagnostic. Counters in diagnostics. |
+| Start while the monitor is asleep | address books kept in the config entry | added | any | The first setup needs the monitor awake. |
 | Reconnect on demand | | added | any | Button, diagnostic. For an automation that knows the monitor just woke. |
 | Face recognition events | `FRCG` channel notifications | planned | call | Off by default. |
 | Do not disturb, mute, ringtone | none known | not possible | | |

@@ -137,6 +137,11 @@ for later. It is sent now, or it fails with an error in the UI and a persistent
 notification. The buttons stay available while the link is down for this
 reason: Home Assistant drops a press on an unavailable entity without a word.
 
+Home Assistant can start while the monitor is asleep. The integration keeps
+the address books of the last connection in its config entry, without the
+monitor's cloud settings, and creates the entities from them. The very first
+setup needs the monitor awake: tap its screen, then add the integration.
+
 The **Connection** binary sensor and the **Last connected** sensor show the
 link. The diagnostics download adds the time since the last word from the
 monitor and the counts of disconnects, reconnects and keep-awake probes.

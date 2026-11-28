@@ -15,6 +15,7 @@ from .const import (
     CONF_EXPOSE_STREAM,
     CONF_KEEPALIVE_INTERVAL,
     CONF_MONITOR_MODE,
+    CONF_PANEL_CACHE,
     CONF_RECONNECT_MAX,
     CONF_RECORD_ON_RING,
     CONF_RECORD_PATH,
@@ -63,7 +64,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ComelitVipEntry) -> bool
     )
     _apply_options(hub, entry)
     try:
-        await hub.async_setup()
+        await hub.async_setup(entry.data.get(CONF_PANEL_CACHE))
     except ViperAuthError as err:
         raise ConfigEntryAuthFailed(str(err)) from err
     except (ViperError, OSError) as err:

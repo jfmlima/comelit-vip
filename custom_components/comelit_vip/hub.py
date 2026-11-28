@@ -11,11 +11,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 
 from .const import (
     AUTH_FAILURES_BEFORE_REAUTH,
     BUILDING_RECONNECT_MAX,
     BUS_EVENT,
+    CONF_PANEL_CACHE,
     CONNECTION_MAX_AGE,
     DEFAULT_RECONNECT_MAX,
     DEFAULT_RECORD_DIRNAME,
@@ -193,9 +195,26 @@ class ComelitVipHub:
         return BUILDING_RECONNECT_MAX if self.mode == MODE_BUILDING else DEFAULT_RECONNECT_MAX
 
     # ------------------------------------------------------------------ lifecycle
-    async def async_setup(self) -> None:
-        """Connect, register for calls, and start the relay."""
-        await self._connect()
+    async def async_setup(self, cached: dict | None = None) -> None:
+        """Connect, register for calls, and start the relay.
+
+        If the monitor does not answer and ``cached`` holds the address books
+        of an earlier connection, start from those: the entities exist, and
+        the supervisor connects when the monitor is back. A monitor in
+        Building mode is off the network except around a call.
+        """
+        try:
+            await self._connect()
+        except ViperAuthError:
+            raise
+        except (ViperError, OSError) as err:
+            if cached is None:
+                raise
+            self.config = PanelConfig.from_response(cached)
+            self.pm_always_on = find_pm_always_on(cached)
+            self.connect_failures += 1
+            self.last_error = str(err)
+            _LOGGER.info("%s does not answer (%s); starting from the stored address books", self.host, err)
         entrances = [address for _name, address in self.config.entrances] if self.config is not None else []
         if not entrances:
             _LOGGER.info("no entrance panel in the configuration, so there is no video to relay")
@@ -250,6 +269,7 @@ class ComelitVipHub:
             with contextlib.suppress(ViperError, OSError):
                 self.server_info = await self.session.server_info()
         self.pm_always_on = find_pm_always_on(self.config.raw) if self.config else None
+        self._remember()
         self.local_ip = self.session.local_address
         self._connected_at = asyncio.get_running_loop().time()
         self._auth_failures = 0
@@ -265,6 +285,28 @@ class ComelitVipHub:
             self.device.model if self.device else "unknown model",
             self.config.source if self.config else "?",
         )
+
+    @callback
+    def _remember(self) -> None:
+        """Keep the address books in the entry, and tell the device registry what the monitor is."""
+        entry = self.hass.config_entries.async_get_entry(self.entry_id)
+        if entry is None or self.config is None:
+            return
+        cache = self.config.cache()
+        if entry.data.get(CONF_PANEL_CACHE) != cache:
+            self.hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_PANEL_CACHE: cache})
+        if self.device is None:
+            return
+        # Entities made from the stored address books did not know the model.
+        registry = dr.async_get(self.hass)
+        device = registry.async_get_device(identifiers={(DOMAIN, self.unique_id)})
+        if device is not None and device.model != self.device.model:
+            registry.async_update_device(
+                device.id,
+                model=self.device.model,
+                sw_version=self.device.firmware,
+                serial_number=self.device.vip_address,
+            )
 
     @callback
     def _on_disconnect(self, error: Exception | None) -> None:

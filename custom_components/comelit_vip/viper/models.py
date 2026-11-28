@@ -71,6 +71,47 @@ class PanelConfig:
         """Return the installer's name for the entrance at ``address``."""
         return next((name for name, entrance in self.entrances if entrance == address), None)
 
+    def cache(self) -> dict:
+        """Return what is needed to rebuild this without the panel, in the shape of the panel's own response.
+
+        Only the addresses and names this client uses. The response's cloud
+        settings and everything else stay out.
+        """
+        cached: dict = {
+            "viper-client": {"description": self.description},
+            "vip": {
+                "apt-address": self.apt_address,
+                "apt-subaddress": self.apt_subaddress,
+                "user-parameters": {
+                    "entrance-address-book": [{"name": name, "apt-address": address} for name, address in self.entrances],
+                    "opendoor-address-book": [
+                        {
+                            "id": door.id,
+                            "name": door.name,
+                            "apt-address": door.address,
+                            "output-index": door.output_index,
+                            "secure-mode": door.secure_mode,
+                        }
+                        for door in self.doors
+                    ],
+                    "actuator-address-book": [
+                        {
+                            "id": actuator.id,
+                            "name": actuator.name,
+                            "apt-address": actuator.address,
+                            "module-index": actuator.module_index,
+                            "output-index": actuator.output_index,
+                        }
+                        for actuator in self.actuators
+                    ],
+                },
+            },
+        }
+        always_on = find_pm_always_on(self.raw)
+        if always_on is not None:
+            cached["sbc"] = {"pm-always-on": always_on}
+        return cached
+
     @classmethod
     def from_response(cls, resp: dict) -> PanelConfig:
         """Build from a ``get-configuration`` response, tolerating a malformed document."""

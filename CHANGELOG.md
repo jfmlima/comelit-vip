@@ -19,6 +19,10 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
   cannot be reached. Nothing is queued.
 - Door and actuator buttons stay available while the link is down, so a press
   is not dropped by Home Assistant.
+- Start without the monitor. The address books of the last connection are
+  kept in the config entry. If the monitor is off the network when Home
+  Assistant starts, the entities are created from them and the link comes up
+  when the monitor is back.
 - The log tells a storm of closes by the panel from a rejected token.
 - New entities: **Connection** binary sensor, **Last connected** sensor,
   **Reconnect** button.
