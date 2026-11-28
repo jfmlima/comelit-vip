@@ -114,6 +114,12 @@
       },
       "grab_video": {
         "name": "Grab video"
+      },
+      "answer": {
+        "name": "Answer"
+      },
+      "hang_up": {
+        "name": "Hang up"
       }
     },
     "binary_sensor": {

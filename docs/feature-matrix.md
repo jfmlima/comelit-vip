@@ -69,8 +69,8 @@ call still rings.
 | Call ended | RELEASE `0x000E` with a cause, or a timeout | upstream | any | Event `call_ended`. |
 | Missed call | call ended and Home Assistant did not answer | planned | any | Event `missed_call`. |
 | Answered elsewhere | RELEASE cause 10 | planned | any | Cause 10 is documented for a wired monitor only. |
-| Answer a ring | echo INVITE, CAPABILITIES `0x0003`, answer `0x000C` | planned | any | Manual button only. Never automatic. |
-| Hang up | RELEASE `0x000E` cause 0 | planned | any | Manual button. Also when the last viewer of an answered call leaves. |
+| Answer a ring | echo INVITE, CAPABILITIES `0x0003`, answer `0x000C` | added | any | Manual button only. Never automatic. Media of the answered call: planned. |
+| Hang up | RELEASE `0x000E` cause 0 | added | any | Manual button. |
 | Decline a ring | RELEASE during an unanswered ring | not possible | | The panel answers "busy" (cause 8). |
 | Call log on the panel | none known | not possible | | The fork will keep its own short log. |
 | Stored video messages | none known | not possible | | No public source reads them. |
@@ -89,7 +89,7 @@ call still rings.
 | Talk back | RTP PT 8, 160 bytes every 20 ms, in a TCP frame on the panel's media handle | planned | any | ONVIF backchannel on the RTSP relay, as go2rtc uses it. |
 | Voice status padding (MSVF) | body padded to 4 bytes | planned | any | |
 | No empty DATA frame before the voice status (MSVF) | | planned | any | |
-| ACK in the panel's own tag | ACK with the flipped connection id | planned | any | |
+| ACK in the panel's own tag | ACK with the flipped connection id | added | any | Also for the keep-alive probe and for frames of a connection that is gone. |
 | Call lifetime | about 30 s without voice, about 90 s after voice on | planned | any | |
 | HD video | settings block in the video request | upstream | call | A 6741W sends 320x240 or 640x240 fields. |
 | Several entrances | one relay path per entrance | upstream | call | |
@@ -113,7 +113,8 @@ call still rings.
 |---|---|---|---|---|
 | Door release, no call | `0x002D` on a connection of its own | upstream | call | A short command, no call setup. Checked against two independent implementations: same bytes. In Building mode the monitor is asleep outside calls, so this works only around a call. Some panels are set by the installer to release only during a conversation. |
 | Door release with the link down | reconnect now, then the command | added | call | Kit mode: retries for 20 s. Building mode: fails after 5 s as "panel asleep". Never queued. |
-| Door release inside an answered call | `0x002D` on the call's connection | planned | any | The panel refuses the other form while a ring is unanswered. |
+| Door release during a ring | answer, `0x002D` on the call's connection, hang up | added | any | A door press during a ring does all three. The plain form is never sent during a ring: a 6741W closed the session on it. |
+| Actuator during a ring | | not possible | | Refused with an error. Its command cannot go inside the call. |
 | Actuators and extra relays | `0x0020` with module and output | upstream | Kit | The manual lists actuator control as a Kit mode function. |
 | Door state or confirmation | none reliable | not possible | | A 6741W sends no confirmation inside a call. |
 

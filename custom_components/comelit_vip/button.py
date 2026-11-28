@@ -27,7 +27,7 @@ async def async_setup_entry(
     config = hub.config
     if config is None:
         return
-    entities: list[ButtonEntity] = [ComelitVipReconnectButton(hub)]
+    entities: list[ButtonEntity] = [ComelitVipReconnectButton(hub), ComelitVipAnswerButton(hub), ComelitVipHangUpButton(hub)]
     entities += [ComelitVipOpenButton(hub, door) for door in config.doors]
     entities += [ComelitVipOpenButton(hub, actuator) for actuator in config.actuators]
     if hub.relay is not None:
@@ -173,3 +173,37 @@ class ComelitVipGrabButton(ComelitVipEntity, ButtonEntity):
             await self.hub.async_grab_video(snapshot=True, by=by)
         except ViperError as err:
             raise HomeAssistantError(f"no video was grabbed: {err}") from err
+
+
+class ComelitVipAnswerButton(ComelitVipEntity, ButtonEntity):
+    """Answers the ring from an entrance. Nothing in this integration answers by itself."""
+
+    _attr_translation_key = "answer"
+
+    def __init__(self, hub: ComelitVipHub) -> None:
+        """Initialize the entity."""
+        super().__init__(hub, "answer")
+
+    async def async_press(self) -> None:
+        """Press the button."""
+        try:
+            await self.hub.async_answer()
+        except ViperError as err:
+            raise HomeAssistantError(f"could not answer: {err}") from err
+
+
+class ComelitVipHangUpButton(ComelitVipEntity, ButtonEntity):
+    """Hangs up the call Home Assistant answered or placed."""
+
+    _attr_translation_key = "hang_up"
+
+    def __init__(self, hub: ComelitVipHub) -> None:
+        """Initialize the entity."""
+        super().__init__(hub, "hang_up")
+
+    async def async_press(self) -> None:
+        """Press the button."""
+        try:
+            await self.hub.async_hang_up()
+        except ViperError as err:
+            raise HomeAssistantError(f"could not hang up: {err}") from err

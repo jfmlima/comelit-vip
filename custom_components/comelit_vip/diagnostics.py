@@ -63,6 +63,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Comelit
             "last_disconnected": hub.last_disconnected.isoformat() if hub.last_disconnected else None,
             "last_disconnect_reason": hub.last_disconnect_reason,
             "last_error": hub.last_error,
+            "last_command_before_drop": hub.last_command_before_drop,
         },
         "device": {
             "model": hub.device.model if hub.device else None,

@@ -34,6 +34,12 @@
       },
       "grab_video": {
         "name": "Video aufnehmen"
+      },
+      "answer": {
+        "name": "Annehmen"
+      },
+      "hang_up": {
+        "name": "Auflegen"
       }
     },
     "sensor": {

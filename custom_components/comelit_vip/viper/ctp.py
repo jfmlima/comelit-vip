@@ -22,6 +22,7 @@ CTP_VERSION = 0x18
 FLAG_ACK = 0x00
 FLAG_FIN = 0x20
 FLAG_DATA = 0x40
+FLAG_DATA_FIN = 0x60  # data that also closes; the panel uses it on connections it owns
 FLAG_SYN = 0xC0
 
 OP_INVITE = 0x0001  # call setup; inbound means somebody is calling
@@ -33,6 +34,11 @@ OP_OPEN_ACTUATOR = 0x0020
 OP_OPEN_DOOR = 0x002D
 OP_REGISTER = 0x0040
 OP_REGISTER_RESPONSE = 0x0041  # the panel repeats this as a renewal
+OP_VOICE_STATUS = 0x0070  # the handset button: opens or closes the sound of a call
+
+# What the Comelit app sends as its capabilities, and its answer to a call.
+APP_CAPABILITIES = bytes.fromhex("0003490027000000")
+ANSWER = bytes.fromhex("000c000000000000")
 
 # Release causes seen in the field.
 CAUSE_NORMAL = 0
@@ -212,3 +218,12 @@ def describe_body(body: bytes) -> str:
             text += f", settings {body[10:].hex()}"
         return text
     return ""
+
+
+def build_voice_status(address: str, on: bool) -> bytes:
+    """Build a voice status body: opcode, a ViP address, the flag, a zero.
+
+    Fourteen bytes, which the packet builder pads to sixteen. A 6741W drops
+    the frame without that padding.
+    """
+    return struct.pack(">H", OP_VOICE_STATUS) + encode_logaddr(address) + bytes((1 if on else 0, 0))

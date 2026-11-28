@@ -12,8 +12,14 @@ import json
 import struct
 
 from custom_components.comelit_vip.viper.ctp import (
+    ANSWER,
+    CAUSE_BUSY,
     FLAG_DATA,
+    FLAG_DATA_FIN,
     FLAG_SYN,
+    MEDIUM_AUDIO,
+    MEDIUM_STOP,
+    MEDIUM_VIDEO,
     OP_CAPABILITIES,
     OP_INVITE,
     OP_MEDIA_REQUEST,
@@ -23,10 +29,12 @@ from custom_components.comelit_vip.viper.ctp import (
     OP_REGISTER_RESPONSE,
     OP_RELEASE,
     OP_SETUP_ACK,
+    OP_VOICE_STATUS,
     TAG_ENTRANCE,
     build_ctp_packet,
     encode_logaddr,
     parse_ctp_packet,
+    parse_media_request,
     peer_connection_id,
 )
 from custom_components.comelit_vip.viper.frames import (
@@ -79,6 +87,30 @@ class FakePanel:
         self.call_releases: list[int] = []
         # Every empty packet from the client: (flags, connection, sequence, acknowledgement).
         self.ack_log: list[tuple[int, bytes, int, int]] = []
+        # The ring in progress, and what the client has done with it. Our
+        # first sequence number has to be the INVITE's acknowledgement number;
+        # anything else is dropped as out of order.
+        self.ring_connection: bytes | None = None
+        self.ring_expected_sequence = 0xC5
+        self.out_of_order = 0
+        self.echoed = False
+        self.capabilities_received = False
+        self.answered = False
+        self.hangups = 0
+        self.opened_in_call: list[tuple[str, int]] = []
+        # Seen on a 6741W (firmware 2.1.3, Kit mode): a door release on a
+        # connection of its own during a ring makes the panel close the session.
+        self.drop_on_open_during_ring = True
+        # Sound, for a ring and for a call the client placed. A 6741W drops a
+        # voice status that is not padded, and refuses one after an empty data frame.
+        self.voice_on = False
+        self.voice_statuses: list[tuple[str, int]] = []
+        self.voice_refused = 0
+        self.empty_data_frames = 0
+        self.audio_handle: int | None = None
+        self.audio_stops = 0
+        self.tx_handle: int | None = None
+        self.talk_frames: list[bytes] = []
         # Added to what ``get-configuration`` returns.
         self.extra_configuration: dict = {}
         self.channels: dict[int, str] = {}
@@ -174,7 +206,12 @@ class FakePanel:
             + encode_logaddr(ENTRANCE)
             + tag
         )
-        await self._send_ctp(connection, body, FLAG_SYN, source_raw=source_raw)
+        self.ring_connection = connection
+        self._ring_sequence = self.ring_expected_sequence
+        self.echoed = self.capabilities_received = self.answered = self.voice_on = False
+        self.tx_handle = self.audio_handle = None
+        # The acknowledgement field is the sequence number the client has to use first.
+        await self._send_ctp(connection, body, FLAG_SYN, source_raw=source_raw, acknowledgement=self.ring_expected_sequence)
         if self.offer_media_on_ring:
             await self._send_ctp(connection, struct.pack(">H", OP_CAPABILITIES) + b"\x50\x03\x3b\x00\x00\x00", FLAG_DATA)
         return connection
@@ -186,7 +223,21 @@ class FakePanel:
 
     async def release(self, connection: bytes, cause: int = 0) -> None:
         """End a call the panel raised."""
+        if connection == self.ring_connection:
+            self.ring_connection = None
+            self.voice_on = False
         await self._send_ctp(connection, struct.pack(">HB", OP_RELEASE, cause), FLAG_DATA)
+
+    async def probe(self, connection: bytes, *, sequence: int = 0x6E, acknowledgement: int = 0x0E) -> None:
+        """Send the empty data frame a 6741W uses as a keep-alive probe during a ring."""
+        await self._send_ctp(connection, b"", FLAG_DATA, sequence=sequence, acknowledgement=acknowledgement)
+
+    async def push_audio(self, payload: bytes = b"\xd5" * 160, *, sequence: int = 1, timestamp: int = 160) -> None:
+        """Send one G.711 A-law packet on the client's audio channel. The panel only does so with the voice on."""
+        if not self.voice_on or self.audio_handle is None:
+            raise RuntimeError("the panel sends no sound before a voice status")
+        header = struct.pack(">BBHII", 0x80, 8, sequence, timestamp, 0x55667788)
+        await self._send(self.audio_handle, header + payload)
 
     async def push_video(
         self,
@@ -269,6 +320,9 @@ class FakePanel:
         if handle == self.ctpp_handle:
             await self._on_ctp(payload)
             return
+        if self.tx_handle is not None and handle == self.tx_handle:
+            self.talk_frames.append(payload)
+            return
         if payload[:1] == b"{":
             await self._on_json(handle, payload)
 
@@ -296,6 +350,14 @@ class FakePanel:
 
     async def _on_ctp(self, payload: bytes) -> None:
         packet = parse_ctp_packet(payload)
+        ring = self.ring_connection is not None and packet.connection == peer_connection_id(self.ring_connection)
+        if not packet.body and packet.flags == FLAG_DATA:
+            # After this frame a 6741W refuses a voice status.
+            self.empty_data_frames += 1
+            return
+        if packet.body and ring:
+            await self._on_ring_frame(packet, len(payload))
+            return
         if not packet.body:
             # An ack or a FIN; counted so tests can see the client answered.
             self.acks += 1
@@ -313,6 +375,9 @@ class FakePanel:
             self.releases += 1
             self.call_releases.append(packet.body[2] if len(packet.body) > 2 else -1)
             return
+        if packet.opcode in (OP_OPEN_DOOR, OP_OPEN_ACTUATOR) and self.ring_connection and self.drop_on_open_during_ring:
+            await self.drop()
+            return
         if packet.opcode in (OP_OPEN_DOOR, OP_OPEN_ACTUATOR):
             if packet.opcode == OP_OPEN_ACTUATOR:
                 self.fired.append((packet.destination, packet.body[2], packet.body[3]))
@@ -326,6 +391,74 @@ class FakePanel:
             )
             return
         await self._on_call(packet)
+
+    async def _on_ring_frame(self, packet, size: int) -> None:
+        """Play the panel's half of a ring the client takes part in."""
+        connection = self.ring_connection
+        assert connection is not None
+        if packet.sequence != self._ring_sequence:
+            # Acknowledged on the wire, then dropped as out of order.
+            self.out_of_order += 1
+            return
+        self._ring_sequence = (self._ring_sequence + 1) & 0xFF
+        if packet.opcode == OP_INVITE:
+            self.echoed = True
+        elif packet.opcode == OP_CAPABILITIES:
+            self.capabilities_received = True
+        elif packet.opcode == OP_SETUP_ACK:
+            if not (self.echoed and self.capabilities_received) or packet.body != ANSWER:
+                return
+            self.answered = True
+            await self._send_ctp(connection, ANSWER, FLAG_DATA)
+            # Right after the answer the panel opens a media channel of its
+            # own and names it; the client's sound goes there.
+            await self._name_tx_handle(connection)
+        elif packet.opcode == OP_OPEN_DOOR:
+            if not self.answered:
+                await self._send_ctp(connection, struct.pack(">HB", OP_RELEASE, CAUSE_BUSY), FLAG_DATA)
+                return
+            self.opened_in_call.append((packet.body[2:12].rstrip(b"\x00").decode(), packet.body[-1]))
+        elif packet.opcode == OP_RELEASE:
+            self.hangups += 1
+            if not self.answered:
+                await self._send_ctp(connection, struct.pack(">HB", OP_RELEASE, CAUSE_BUSY), FLAG_DATA)
+                return
+            self.ring_connection = None
+            self.voice_on = False
+            await self._send_ctp(connection, struct.pack(">HB", OP_RELEASE, 0), FLAG_DATA_FIN)
+        else:
+            await self._on_media_frame(packet, size)
+
+    async def _name_tx_handle(self, connection: bytes) -> None:
+        """Open a media channel towards the client and name it in an audio request."""
+        if self.tx_handle is None:
+            self.tx_handle = await self.open_channel_towards_client("RTPC")
+        body = struct.pack(">HBB", OP_MEDIA_REQUEST, MEDIUM_AUDIO, 2) + b"\x00" * 4 + struct.pack("<H", self.tx_handle)
+        await self._send_ctp(connection, body, FLAG_DATA)
+
+    async def _on_media_frame(self, packet, size: int) -> bool:
+        """Handle a media request or a voice status on a ring. Returns whether the frame was one."""
+        if packet.opcode == OP_VOICE_STATUS:
+            if size != 8 + 16 + 24 or self.empty_data_frames:
+                self.voice_refused += 1
+                return True
+            flag = packet.body[12]
+            self.voice_statuses.append((packet.body[2:12].rstrip(b"\x00").decode(), flag))
+            self.voice_on = bool(flag)
+            return True
+        request = parse_media_request(packet.body)
+        if request is None:
+            return False
+        medium, handle = request
+        self.media_requests += 1
+        if medium == MEDIUM_AUDIO:
+            self.audio_handle = handle
+        elif medium == MEDIUM_AUDIO | MEDIUM_STOP:
+            self.audio_stops += 1
+            self.voice_on = False
+        elif medium == MEDIUM_VIDEO:
+            self.media_handle = (handle + 1) & 0xFFFF
+        return True
 
     async def _on_call(self, packet) -> None:
         """Play the panel's half of an outgoing video call, answering on the peer of the client's connection."""

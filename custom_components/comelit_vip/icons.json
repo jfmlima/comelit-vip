@@ -25,6 +25,12 @@
       },
       "grab_video": {
         "default": "mdi:record-rec"
+      },
+      "answer": {
+        "default": "mdi:phone"
+      },
+      "hang_up": {
+        "default": "mdi:phone-hangup"
       }
     },
     "sensor": {

@@ -56,6 +56,7 @@ class ComelitVipConnection(ComelitVipEntity, BinarySensorEntity):
         return {
             "last_disconnect_reason": hub.last_disconnect_reason,
             "last_error": hub.last_error,
+            "last_command_before_drop": hub.last_command_before_drop,
             "disconnects": hub.disconnects,
             "reconnects": max(hub.connects - 1, 0),
             "closed_by_panel_storm": hub.storm,

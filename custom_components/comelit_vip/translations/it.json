@@ -114,6 +114,12 @@
       },
       "grab_video": {
         "name": "Registra video"
+      },
+      "answer": {
+        "name": "Rispondi"
+      },
+      "hang_up": {
+        "name": "Riaggancia"
       }
     },
     "binary_sensor": {

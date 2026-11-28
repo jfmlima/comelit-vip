@@ -12,7 +12,9 @@ Comelit account, no polling.
 
 | Entity | What it does |
 |---|---|
-| `button.*` | One per entry in the panel's door and actuator address books. Fires the relay. Reconnects first if the link is down. |
+| `button.*` | One per entry in the panel's door and actuator address books. Fires the relay. Reconnects first if the link is down. A door button pressed during a ring answers it, releases inside the call and hangs up. |
+| `button.*_answer` | Answers the ring from an entrance. |
+| `button.*_hang_up` | Hangs up the call Home Assistant answered or placed. |
 | `event.*_doorbell` | `ring` when somebody is at an entrance panel, `internal_call` for a call raised anywhere else, `call_ended` when either finishes. Also on the bus as `comelit_vip_event`. |
 | `camera.*_entrance` | One per entrance panel. Shows the last still, or a grey placeholder. Its stream works after **Start live view**. |
 | `button.*_start_live_view` | One per entrance panel. Allows one call to the entrance for the next 20 seconds. Needs the option. |
@@ -44,8 +46,6 @@ entrance call also carries the panel's name in `entrance`.
 - **Audio.** The protocol carries G.711 in both directions; none of it is
   implemented.
 - **The panel's stored video messages.** No known way to read them.
-- **Answering a call.** A ring is reported; answering is left to the monitor
-  and the Comelit app.
 
 ## Hardware
 
@@ -107,6 +107,41 @@ If the intercom rejects the token three times in a row, Home Assistant asks
 for a new one. The first refusals are logged with the panel's response code,
 because a refusal can also mean another client holds the same slot. The
 reauthentication prompt changes only the token; the address stays as it is.
+
+## During a ring
+
+Opening the door while a visitor rings is what a door button is mostly for.
+The panel does not take a plain door release then. Some panels refuse it as
+busy. A 6741W on firmware 2.1.3 in Kit mode closed the whole connection.
+
+So a press on a door button during a ring from an entrance does what the
+Comelit app does:
+
+1. it answers the ring,
+2. it releases the door inside that call,
+3. it hangs up about two seconds later.
+
+Answering makes Home Assistant the station that took the call: the wall
+monitor and the phones stop ringing. That happens only on your press. Nothing
+in this integration answers a ring by itself, and nothing opens a door by
+itself.
+
+What is refused during a ring, with an error and nothing sent:
+
+- an actuator button. An actuator has a command of its own that cannot go
+  inside the call.
+- a door button during a floor call or another call that is not from an
+  entrance.
+
+Press again when the call is over.
+
+The buttons **Answer** and **Hang up** do just that. An answered call in which
+you press a door button stays up until you hang up or the panel ends it. A
+ring that nobody here answered cannot be hung up from here: it belongs to the
+other stations too.
+
+When the panel closes the connection, the log names the last command sent
+before it and whether a call was up. The same is in the diagnostics.
 
 ## Building mode, Kit mode and a sleeping monitor
 

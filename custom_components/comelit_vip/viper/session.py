@@ -19,23 +19,30 @@ from datetime import UTC, datetime
 from itertools import count
 
 from .ctp import (
+    ANSWER,
+    APP_CAPABILITIES,
     CAUSE_BUSY,
+    CAUSE_NORMAL,
     FLAG_ACK,
     FLAG_DATA,
+    FLAG_DATA_FIN,
     FLAG_FIN,
     FLAG_SYN,
+    MEDIUM_AUDIO,
     OP_INVITE,
     OP_OPEN_ACTUATOR,
     OP_OPEN_DOOR,
     OP_REGISTER,
     OP_REGISTER_RESPONSE,
     OP_RELEASE,
+    OP_SETUP_ACK,
     CtpPacket,
     build_ctp_packet,
     describe_body,
     encode_logaddr,
     parse_ctp_packet,
     parse_invite,
+    parse_media_request,
     peer_connection_id,
 )
 from .errors import ViperError
@@ -63,6 +70,16 @@ CTP_TIMEOUT = 10.0
 # An unanswered ring keeps a 6741W busy for about a minute and no RELEASE was
 # seen after it; a call that was answered is released with a cause when it ends.
 INBOUND_CALL_TIMEOUT = 120.0
+# A call with sound ends about 90 s after the sound opens, and an answer may
+# come late in the ring, so the watch on an answered call starts over.
+ANSWERED_CALL_TIMEOUT = 180.0
+# The panel confirms an answer with its own 0x000C. What follows is sent
+# without it after this long; a missing one has been seen to be harmless.
+ANSWER_CONFIRM_TIMEOUT = 1.5
+# How long the panel gets to end a call after our hang-up.
+HANGUP_TIMEOUT = 5.0
+# After a door release inside a call, how long a refusal is waited for.
+IN_CALL_OPEN_WAIT = 2.0
 _REGISTER_TAIL = b"\x10\x0e\x00"
 FIRST_HANDLE = 0x7474
 # First probe after 30 s of silence, then every 10 s, dead after three unanswered.
@@ -121,6 +138,19 @@ class CtpConnection:
         self.failed = False
         self.failure = ""
         self.end_reported = False
+        # State of a call. ``inbound`` is a call the panel raised towards us.
+        self.inbound = False
+        self.invite_body = b""
+        self.handshaken = False
+        self.answered = False
+        self.hung_up = False
+        self.cause: int | None = None
+        self.deadline = 0.0
+        self.confirmed = asyncio.Event()  # the panel confirmed our answer
+        self.ended = asyncio.Event()
+        # The handle the panel wants our audio on, from its own audio request.
+        self.tx_handle: int | None = None
+        self.tx_ready = asyncio.Event()
 
     async def send(self, body: bytes, flags: int = FLAG_DATA) -> None:
         """Send a packet on this connection."""
@@ -142,8 +172,9 @@ class CtpConnection:
             self.sequence = (self.sequence + 1) & 0xFF
 
     async def ack(self, packet: CtpPacket) -> None:
-        """Acknowledge a packet."""
-        self.acknowledgement = (packet.sequence + 1) & 0xFF
+        """Acknowledge a packet. An empty one does not use up a sequence number."""
+        if packet.body:
+            self.acknowledgement = (packet.sequence + 1) & 0xFF
         await self.send(b"", FLAG_ACK)
 
     async def fin(self) -> None:
@@ -151,10 +182,28 @@ class CtpConnection:
         await self.send(b"", FLAG_FIN)
 
     async def handle_incoming(self, packet: CtpPacket) -> None:
-        """Take a packet the reader routed here."""
-        if packet.body and self.auto_ack:
+        """Take a packet the reader routed here.
+
+        Data is acknowledged, and so is the empty data frame the panel sends
+        as a keep-alive probe: unanswered, it repeats it five times over 7 s.
+        """
+        if self.auto_ack and (packet.body or packet.flags == FLAG_DATA):
             await self.ack(packet)
+        self._note_media_request(packet)
         self.inbox.put_nowait(packet)
+
+    def _note_media_request(self, packet: CtpPacket) -> None:
+        """Remember where the panel wants our audio.
+
+        On a call the panel raised, only a request that follows our answer
+        counts; one sent during the ring is not for the conversation.
+        """
+        if self.tx_handle is not None or (self.inbound and not self.answered):
+            return
+        request = parse_media_request(packet.body)
+        if request is not None and request[0] == MEDIUM_AUDIO:
+            self.tx_handle = request[1]
+            self.tx_ready.set()
 
     def fail(self, reason: str = "connection displaced by an inbound call") -> None:
         """End this connection and wake anything waiting on it."""
@@ -210,6 +259,10 @@ class ViperSession:
         # dropped: the panel keeps sending for a few seconds after a hang-up.
         self._muted: dict[int, float] = {}
         self._ctpp_handle: int | None = None
+        # The last thing sent that asked the panel for something, and when:
+        # read after a drop, to see whether we caused it.
+        self.last_command = ""
+        self.last_command_at = 0.0
         self._connections: dict[bytes, CtpConnection] = {}
         self._call_tasks: set[asyncio.Task] = set()
         self.config: PanelConfig | None = None
@@ -335,7 +388,19 @@ class ViperSession:
         """Send a raw packet on the CTPP channel."""
         if self._ctpp_handle is None:
             raise ViperError("CTPP channel is not open")
+        if len(packet) >= 10 and packet[6:8] != b"\x00\x00":
+            self._note_command(f"CTP flags {packet[0]:#04x} opcode {packet[8:10].hex()}")
         await self._send_frame(self._ctpp_handle, packet)
+
+    def _note_command(self, what: str) -> None:
+        self.last_command = what
+        self.last_command_at = asyncio.get_running_loop().time()
+
+    def last_command_report(self) -> str:
+        """Return the last command and how long ago it went out, in words."""
+        if not self.last_command:
+            return "nothing sent"
+        return f"{self.last_command}, {asyncio.get_running_loop().time() - self.last_command_at:.1f} s before"
 
     async def _read_loop(self) -> None:
         error: Exception | None = None
@@ -524,6 +589,13 @@ class ViperSession:
             with contextlib.suppress(ViperError, OSError, ValueError):
                 await conn.handle_incoming(packet)
             return
+        # The INVITE's acknowledgement field is the sequence number the panel
+        # expects from us next. Anything else is acknowledged and then dropped
+        # as out of order, so no answer would ever get through.
+        conn.sequence = packet.acknowledgement
+        conn.inbound = True
+        conn.invite_body = packet.body
+        conn.deadline = asyncio.get_running_loop().time() + INBOUND_CALL_TIMEOUT
         event = self._ring_event(packet)
         conn.call_id = event.call_id
         conn.event = event
@@ -577,26 +649,102 @@ class ViperSession:
 
     async def _watch_inbound_call(self, conn: CtpConnection, event: RingEvent) -> None:
         """Follow an inbound call until the panel releases it, then report its end."""
-        cause: int | None = None
-        deadline = asyncio.get_running_loop().time() + INBOUND_CALL_TIMEOUT
+        loop = asyncio.get_running_loop()
         try:
             while True:
-                packet = await conn.wait(timeout=deadline - asyncio.get_running_loop().time())
+                remaining = conn.deadline - loop.time()
+                if remaining <= 0:
+                    self.log.debug("inbound call %s never released; dropping", conn.peer_id.hex())
+                    break
+                try:
+                    packet = await conn.wait(timeout=remaining)
+                except ViperTimeoutError:
+                    continue  # the deadline may have moved: an answer or a hang-up
+                if packet.opcode == OP_SETUP_ACK:
+                    conn.confirmed.set()
                 if packet.opcode == OP_RELEASE:
-                    cause = packet.release_cause
+                    conn.cause = packet.release_cause
+                if packet.opcode == OP_RELEASE or packet.is_fin:
+                    with contextlib.suppress(ViperError):
+                        await conn.fin()
                     break
-                if packet.is_fin:
-                    break
-            with contextlib.suppress(ViperError):
-                await conn.fin()
-        except ViperTimeoutError:
-            self.log.debug("inbound call %s never released; dropping", conn.peer_id.hex())
         except ViperConnectionError:
             self.log.debug("inbound call %s ended with the connection", conn.peer_id.hex())
         finally:
             self.release_connection(conn)
+            conn.ended.set()
             if not conn.end_reported:
-                self._report_call_end(event, cause)
+                conn.end_reported = True
+                self._report_call_end(event, conn.cause)
+
+    # ------------------------------------------------------------------ call control
+    def inbound_call(self) -> CtpConnection | None:
+        """Return the newest call the panel raised that is still up."""
+        for conn in reversed(list(self._connections.values())):
+            if conn.inbound and not conn.failed and not conn.ended.is_set():
+                return conn
+        return None
+
+    async def handshake(self, conn: CtpConnection) -> None:
+        """Reply to a ring without answering it: echo the INVITE, then our capabilities.
+
+        The wall monitor and the phones keep ringing. This has to precede an
+        answer, and it is what lets media be asked for on the ring's own call.
+        """
+        if conn.handshaken:
+            return
+        conn.handshaken = True
+        await conn.send(conn.invite_body, FLAG_DATA)
+        await conn.send(APP_CAPABILITIES, FLAG_DATA)
+
+    async def answer(self, conn: CtpConnection) -> None:
+        """Answer a ringing call. Only ever called for an explicit user action."""
+        if conn.ended.is_set() or conn.failed:
+            raise ViperError("the call is over")
+        if conn.answered:
+            return
+        await self.handshake(conn)
+        conn.answered = True
+        conn.deadline = asyncio.get_running_loop().time() + ANSWERED_CALL_TIMEOUT
+        await conn.send(ANSWER, FLAG_DATA)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(conn.confirmed.wait(), ANSWER_CONFIRM_TIMEOUT)
+        self.log.info("answered the call from %s", conn.event.origin if conn.event else conn.destination)
+
+    async def hang_up(self, conn: CtpConnection) -> None:
+        """End a call we answered.
+
+        An unanswered ring cannot be ended from here: the panel refuses that
+        as busy, and the ring belongs to the other stations too.
+        """
+        if conn.ended.is_set() or conn.failed or conn.hung_up:
+            return
+        if not conn.answered:
+            raise ViperError("the call has not been answered, so it cannot be hung up")
+        conn.hung_up = True
+        conn.deadline = asyncio.get_running_loop().time() + HANGUP_TIMEOUT
+        await conn.send(struct.pack(">HB", OP_RELEASE, CAUSE_NORMAL), FLAG_DATA_FIN)
+        self.log.info("hung up the call from %s", conn.event.origin if conn.event else conn.destination)
+
+    async def open_door_in_call(self, conn: CtpConnection, target: str, relay: int = 1) -> None:
+        """Release ``relay`` on ``target`` from inside a call we answered.
+
+        The panel sends no confirmation for this. A refusal ends the call with
+        a cause, so a call that stays up, or ends normally, means accepted.
+        """
+        if not 0 <= relay <= 0xFF:
+            raise ValueError("relay must fit in one byte")
+        if not conn.answered or conn.ended.is_set():
+            raise ViperError("no answered call to open the door in")
+        await conn.send(struct.pack(">H", OP_OPEN_DOOR) + encode_logaddr(target) + bytes((relay,)), FLAG_DATA)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(conn.ended.wait(), IN_CALL_OPEN_WAIT)
+        if conn.ended.is_set() and conn.cause not in (None, CAUSE_NORMAL):
+            raise ViperRefusedError(conn.cause)
+
+    async def send_media(self, handle: int, payload: bytes) -> None:
+        """Send one media frame on a channel handle."""
+        await self._send_frame(handle, payload)
 
     # ------------------------------------------------------------------ channels
     async def open_channel(self, name: str, registration: bytes = b"") -> int:
@@ -662,6 +810,7 @@ class ViperSession:
         obj.update(fields)
         fut: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
         self._json_waiters[(handle, mid)] = fut
+        self._note_command(f"request {message}")
         await self._send_frame(handle, json.dumps(obj, separators=(",", ":")).encode())
         try:
             return await asyncio.wait_for(fut, REQUEST_TIMEOUT)

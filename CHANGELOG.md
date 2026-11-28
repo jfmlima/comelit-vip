@@ -6,6 +6,10 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
 ### Fixed
 
+- Frames sent on a call the panel raised used a random sequence number. The
+  panel acknowledges such frames and then drops them. They now continue from
+  the acknowledgement number of the panel's INVITE.
+
 - Ending a stream while its call was up could leave the call open on the
   panel: the close was cut short and no release was sent.
 
@@ -21,6 +25,17 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
   for 5 s instead of being logged or reaching the next call.
 
 ### Added
+
+- A door button pressed during a ring from an entrance answers the ring,
+  releases the door inside the call and hangs up, as the Comelit app does. A
+  release on a connection of its own is never sent during a ring: a 6741W
+  closed the whole session on it.
+- Buttons **Answer** and **Hang up**. Nothing answers by itself.
+- An actuator, and a door during a floor call, are refused during a ring with
+  a clear error. Nothing is sent.
+- The log and the diagnostics name the last command sent before the panel
+  closed the connection.
+- The panel's keep-alive probe during a ring is acknowledged.
 
 - Calls of Home Assistant's own to the entrance are off by default. New option
   **Live view without a ring**. With it on, only an explicit action places a

@@ -56,7 +56,7 @@ from .viper import DeviceInfo, PanelConfig, RingEvent, VideoCall, ViperSession, 
 from .viper.ctp import TAG_ENTRANCE, TAG_FLOOR_CALL
 from .viper.models import Actuator, Door, find_pm_always_on
 from .viper.rtsp import DEFAULT_HOST, EXPOSED_HOST, RelayClosedError, RtspRelay
-from .viper.session import ViperAuthError, ViperError, ViperPeerClosedError
+from .viper.session import CtpConnection, ViperAuthError, ViperError, ViperPeerClosedError
 from .viper.tasks import end_task
 
 _LOGGER = logging.getLogger(__name__)
@@ -65,6 +65,9 @@ _LOGGER = logging.getLogger(__name__)
 SNAPSHOT_TIMEOUT = 45.0
 RECORD_GRACE = 30.0
 TERMINATE_GRACE = 5.0
+# After a door release inside a ring we answered for it: how long the call is
+# held before the hang-up, as the app does.
+IN_RING_HANGUP_DELAY = 1.5
 
 
 def default_record_path(hass: HomeAssistant) -> str:
@@ -163,6 +166,7 @@ class ComelitVipHub:
         self.last_disconnected: datetime | None = None
         self.last_disconnect_reason: str | None = None
         self.last_error: str | None = None
+        self.last_command_before_drop: str | None = None
         self._peer_closes: deque[float] = deque(maxlen=STORM_COUNT)
         # A command that cannot wait for the backoff.
         self._urgent = asyncio.Event()
@@ -350,9 +354,18 @@ class ComelitVipHub:
         self.last_disconnected = datetime.now(UTC)
         self.last_disconnect_reason = "closed_by_panel" if closed_by_panel else "network"
         self.last_error = str(error) if error else None
+        self.last_command_before_drop = self.session.last_command_report()
         # In Building mode the monitor leaves the network after every call.
         level = logging.INFO if self.mode == MODE_BUILDING else logging.WARNING
-        _LOGGER.log(level, "connection to %s lost (%s): %s", self.host, self.last_disconnect_reason, error)
+        _LOGGER.log(
+            level,
+            "connection to %s lost (%s): %s. Last command sent: %s. Call in progress: %s",
+            self.host,
+            self.last_disconnect_reason,
+            error,
+            self.last_command_before_drop,
+            "yes" if self.session.calls_active else "no",
+        )
         if closed_by_panel:
             self._note_peer_close()
         self._lower_link()
@@ -760,13 +773,35 @@ class ComelitVipHub:
         """Reconnect now if the link is down; raise ViperError if the panel does not answer."""
         await self._ensure_link()
 
+    def _ring(self) -> CtpConnection | None:
+        """Return the call the panel raised that is still up, if any."""
+        return self.session.inbound_call()
+
     async def async_open(self, target: Door | Actuator) -> None:
         """Fire a door release or an actuator, reconnecting first if the link is down.
 
         The command is sent now or not at all: a failure raises, and nothing
         is queued for when the panel comes back.
+
+        During a ring from an entrance the door is released the way the
+        Comelit app does it: answer the ring, release inside that call, hang
+        up. A release on a connection of its own during a ring is refused by
+        some panels and makes others close the whole session, so it is never
+        sent then.
         """
         await self._ensure_link()
+        ring = self._ring()
+        if ring is not None and not ring.hung_up:
+            if isinstance(target, Actuator) or ring.event is None or not self._is_entrance_call(ring.event):
+                raise ViperError(
+                    "the panel is busy with a call (ring). Nothing was sent: a command now can make it drop the "
+                    "connection. Press again when the call is over"
+                )
+            try:
+                await self._open_in_ring(ring, target)
+            except ValueError as err:
+                raise ViperError(str(err)) from err
+            return
         try:
             if isinstance(target, Actuator):
                 await self.session.open_actuator(target.address, target.module_index, target.output_index)
@@ -774,6 +809,45 @@ class ComelitVipHub:
                 await self.session.open_door(target.address, target.output_index)
         except ValueError as err:
             raise ViperError(str(err)) from err
+
+    async def _open_in_ring(self, ring: CtpConnection, door: Door) -> None:
+        """Answer the ring if nobody here has, release the door inside it, and hang up if we answered for this."""
+        for_this = not ring.answered
+        if for_this:
+            _LOGGER.info("answering the ring from %s to release %s inside the call", ring.event.origin, door.name)
+        await self.session.answer(ring)
+        if ring.ended.is_set():
+            raise ViperError("the call ended while it was being answered; nothing was released. Press again")
+        await self.session.open_door_in_call(ring, door.address, door.output_index or 1)
+        _LOGGER.info("released %s inside the call", door.name)
+        if for_this and not ring.ended.is_set():
+            await asyncio.sleep(IN_RING_HANGUP_DELAY)
+            with contextlib.suppress(ViperError):
+                await self.session.hang_up(ring)
+
+    async def async_answer(self) -> None:
+        """Answer the ring from an entrance. Only ever called for an explicit press."""
+        await self._ensure_link()
+        ring = self._ring()
+        if ring is None or ring.event is None:
+            raise ViperError("nobody is ringing")
+        if not self._is_entrance_call(ring.event):
+            raise ViperError("this is not a call from an entrance; there is nobody to talk to")
+        await self.session.answer(ring)
+
+    async def async_hang_up(self) -> None:
+        """Hang up the call Home Assistant answered, or a call of its own."""
+        ring = self._ring()
+        if ring is not None and ring.answered:
+            await self.session.hang_up(ring)
+            return
+        if self._live is not None and self.relay is not None:
+            self._live["reason"] = "hung up"
+            await self.relay.end_session()
+            return
+        if ring is not None:
+            raise ViperError("the ring has not been answered; an unanswered ring cannot be ended from here")
+        raise ViperError("there is no call to hang up")
 
     def _check_self_activation(self) -> None:
         """Raise ViperError, in words, if a call of our own to the entrance may not be placed now."""
