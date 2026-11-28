@@ -1,0 +1,34 @@
+comelit-vip (fork of jfmlima/comelit-vip)
+Copyright (c) the contributors. MIT licence, see LICENSE.
+
+Comelit publishes no protocol documentation. The protocol code in this
+repository is written from public descriptions of the wire format and from
+permissively licensed implementations. No code was copied from projects under
+the GPL or AGPL.
+
+Used as documentation of byte layouts only (no code taken):
+
+- simllll/hass-comelit-icona, docs/PROTOCOL.md, and the protocol notes in its
+  pull requests 78, 80 and 81 by MicheleMercuri and gagam3hl (GPL-3.0 project).
+  Frame lengths, the voice status 0x0070 and its padding, the MSVF empty frame
+  quirk, ACK tags, call lifetimes, the FRCG messages.
+- mnestrud/comelit-man, docs/PROTOCOL.md (Apache-2.0). Inbound answer order,
+  media transports, audio pacing, RTSP backchannel SDP rules.
+- grdw.nl "My intercom" and grdw/viper-client. Channel names, UDP discovery.
+
+Used as a reference implementation, re-implemented in Python, with thanks:
+
+- zmanuel1234/homebridge-comelit-doorbell (Apache-2.0), src/call.ts and
+  src/ctp.ts. The answer of a ring (INVITE echo, capabilities, SETUP_ACK), the
+  media order of an answered call, the voice status body, the ring preview,
+  the open inside a call, the hang-up. Verified by that project on a 6741W
+  with firmware 2.1.3.
+- baes-cloud/comelit-vip-no-wifi-bridge (MIT), the patch for this very
+  integration. The INVITE acknowledgement number as our first sequence number,
+  release causes 8 and 10.
+- madchicken/comelit-client (Apache-2.0). Channel framing, door open, token
+  location. Already credited upstream.
+
+The upstream project credits ttmx/comelit-vip and
+antoiba86/hass-comelit-intercom-local for the parts it was built on. See the
+README.
