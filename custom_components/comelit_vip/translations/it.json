@@ -82,7 +82,11 @@
             "state": {
               "ring": "Squillo",
               "call_ended": "Chiamata terminata",
-              "internal_call": "Chiamata interna"
+              "internal_call": "Chiamata interna",
+              "floor_call": "Chiamata dal pianerottolo",
+              "answered": "Risposta",
+              "answered_elsewhere": "Risposta da un altro posto",
+              "missed_call": "Chiamata persa"
             }
           }
         },
@@ -148,6 +152,21 @@
     "sensor": {
       "last_connected": {
         "name": "Ultima connessione"
+      },
+      "call_state": {
+        "name": "Chiamata",
+        "state": {
+          "idle": "Inattivo",
+          "ringing": "Squilla",
+          "answered": "In conversazione",
+          "live_view": "Video dal vivo"
+        }
+      },
+      "last_ring": {
+        "name": "Ultimo squillo"
+      },
+      "last_missed": {
+        "name": "Ultima chiamata persa"
       }
     }
   },

@@ -118,9 +118,9 @@ async def test_wake_with_a_floor_call_in_progress(hass, hub, panel):
     panel.ring_on_register = b"FF"
 
     await panel.start()
-    await until(lambda: any(event["type"] == "internal_call" for event in events), passes=800)
+    await until(lambda: any(event["type"] == "floor_call" for event in events), passes=800)
 
-    call = next(event for event in events if event["type"] == "internal_call")
+    call = next(event for event in events if event["type"] == "floor_call")
     assert call["late"] is True
     assert call["kind"] == "FF"
 

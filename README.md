@@ -15,7 +15,9 @@ Comelit account, no polling.
 | `button.*` | One per entry in the panel's door and actuator address books. Fires the relay. Reconnects first if the link is down. A door button pressed during a ring answers it, releases inside the call and hangs up. |
 | `button.*_answer` | Answers the ring from an entrance. |
 | `button.*_hang_up` | Hangs up the call Home Assistant answered or placed. |
-| `event.*_doorbell` | `ring` when somebody is at an entrance panel, `internal_call` for a call raised anywhere else, `call_ended` when either finishes. Also on the bus as `comelit_vip_event`. |
+| `event.*_doorbell` | `ring` for a visitor at an entrance panel, `floor_call` for the bell at your flat door, `internal_call` for any other call. Then `answered` if Home Assistant took it. At the end `missed_call` or `answered_elsewhere` if it did not, and always `call_ended`. Also on the bus as `comelit_vip_event`. |
+| `sensor.*_call` | `idle`, `ringing`, `answered` or `live_view`. Its attribute `recent_calls` holds the last 20 calls. |
+| `sensor.*_last_ring`, `sensor.*_last_missed_call` | When a visitor last rang, and when a call was last missed. |
 | `camera.*_entrance` | One per entrance panel. Shows the last still, or a grey placeholder. Its stream works during a ring, and after **Start live view**. |
 | `button.*_start_live_view` | One per entrance panel. Allows one call to the entrance for the next 20 seconds. Needs the option. |
 | `button.*_update_snapshot` | One per entrance panel. Takes a fresh still. This places a call. Needs the option. |
@@ -33,14 +35,38 @@ cannot be read over the protocol.
 
 ### Which calls count as somebody at the door
 
-`ring` is a visitor at an entrance panel. The bell outside your apartment door
-and a call from another apartment fire `internal_call`.
+`ring` is a visitor at an entrance panel. `floor_call` is the bell outside your
+flat door. Any other call, for example from another flat, is `internal_call`.
 
 On a two wire system bridged by the monitor, a floor call and a visitor arrive
 with the same addresses, both naming the entrance panel as their origin. They
 differ by a two byte tag in the call setup: `PP` for an entrance panel, `FF`
 for the floor call (*fuoriporta*). The tag is on every event as `kind`, and an
 entrance call also carries the panel's name in `entrance`.
+
+### How a call ended
+
+| Event | Meaning |
+|---|---|
+| `answered` | Home Assistant answered: the **Answer** button, or a door button pressed during the ring. |
+| `answered_elsewhere` | The call ended with cause 10. A wired monitor showed that when the wall monitor took the call. Whether a 6741W sends it is not known. |
+| `missed_call` | The call ended and Home Assistant did not answer it, with any other cause. A call somebody took at the wall monitor shows up here if the panel does not say so. |
+| `call_ended` | Always, last. With `answered`, `duration` and `cause`. |
+
+The panel keeps no call log that can be read. `recent_calls` is what this
+session saw since Home Assistant started.
+
+### Safety of the door buttons
+
+- Doors and actuators are buttons. A button needs a press. They are not locks:
+  an "unlock everything" automation or voice command does not reach them.
+- They carry the entity category *configuration*. Home Assistant does not
+  expose such entities to Assist, Google Assistant or Alexa by default, and
+  leaves them out of automatically generated dashboards. Put them on a
+  dashboard yourself, best with a confirmation.
+- Do not expose them to a voice assistant. Anyone who can be heard through a
+  window could open your door.
+- Nothing in this integration opens a door or answers a call by itself.
 
 ## Not included
 

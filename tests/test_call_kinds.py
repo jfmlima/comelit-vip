@@ -49,7 +49,7 @@ def _hub(hass):
     return hub
 
 
-def test_floor_call_is_internal(hass):
+def test_floor_call_has_its_own_type(hass):
     """Both name the entrance panel as origin; only the tag differs. Captured from a 6741W."""
     hub = _hub(hass)
     seen: list[dict] = []
@@ -58,7 +58,7 @@ def test_floor_call_is_internal(hass):
     hub._on_ring(_event(tag=b"PP"))
     hub._on_ring(_event(tag=b"FF"))
 
-    assert [item["type"] for item in seen] == [EVENT_RING, EVENT_INTERNAL_CALL]
+    assert [item["type"] for item in seen] == [EVENT_RING, "floor_call"]
     assert seen[0]["entrance"] == "Entrance"
     assert seen[0]["kind"] == "PP"
     assert "entrance" not in seen[1]

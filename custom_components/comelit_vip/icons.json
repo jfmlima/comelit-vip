@@ -39,6 +39,15 @@
     "sensor": {
       "last_connected": {
         "default": "mdi:lan-check"
+      },
+      "call_state": {
+        "default": "mdi:phone-in-talk-outline"
+      },
+      "last_ring": {
+        "default": "mdi:bell-ring-outline"
+      },
+      "last_missed": {
+        "default": "mdi:phone-missed"
       }
     },
     "binary_sensor": {

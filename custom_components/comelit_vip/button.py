@@ -42,6 +42,10 @@ class ComelitVipOpenButton(ComelitVipEntity, ButtonEntity):
     """Fires a door release or an actuator."""
 
     _attr_icon = "mdi:door-open"
+    # A door release is not something a voice assistant should offer. Home
+    # Assistant does not expose entities of a category to Assist, Google or
+    # Alexa by default, and leaves them out of generated dashboards.
+    _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, hub: ComelitVipHub, target: Door | Actuator) -> None:
         super().__init__(hub, target.key)

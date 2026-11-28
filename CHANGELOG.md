@@ -26,6 +26,13 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
 ### Added
 
+- Events `floor_call`, `answered`, `answered_elsewhere` and `missed_call`.
+  `call_ended` carries `answered` and `duration`.
+- Sensors **Call**, **Last ring** and **Last missed call**. **Call** lists the
+  last 20 calls.
+- Door and actuator buttons carry the category *configuration*, which keeps
+  them away from voice assistants and generated dashboards by default.
+
 - Picture of a ring before anybody answers. The relay joins the ring's own
   call. No option, no call of our own, no answer.
 - Sound of the entrance after **Answer**, as a G.711 A-law track on the RTSP
@@ -112,6 +119,9 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 - German texts for the new entities and for the "panel asleep" error.
 
 ### Changed
+
+- A floor call (tag `FF`) now fires `floor_call`. It used to fire
+  `internal_call`. Adjust automations that waited for `internal_call`.
 
 - Clips are written with AAC sound, because MP4 does not take G.711.
 

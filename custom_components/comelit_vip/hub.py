@@ -17,6 +17,10 @@ from homeassistant.helpers.event import async_call_later
 from .const import (
     AUTH_FAILURES_BEFORE_REAUTH,
     BUS_EVENT,
+    CALL_ANSWERED,
+    CALL_IDLE,
+    CALL_LIVE_VIEW,
+    CALL_RINGING,
     CONF_PANEL_CACHE,
     CONNECTION_MAX_AGE,
     DEFAULT_CALL_BUDGET,
@@ -26,8 +30,12 @@ from .const import (
     DEFAULT_RECORD_SECONDS,
     DEFAULT_WEB_PORT,
     DOMAIN,
+    EVENT_ANSWERED,
+    EVENT_ANSWERED_ELSEWHERE,
     EVENT_CALL_ENDED,
+    EVENT_FLOOR_CALL,
     EVENT_INTERNAL_CALL,
+    EVENT_MISSED_CALL,
     EVENT_PANEL_WOKE,
     EVENT_RING,
     EVENT_VIDEO_GRABBED,
@@ -55,7 +63,7 @@ from .const import (
     reconnect_delay,
 )
 from .viper import DeviceInfo, PanelConfig, RingEvent, VideoCall, ViperSession, async_discover
-from .viper.ctp import TAG_ENTRANCE, TAG_FLOOR_CALL
+from .viper.ctp import CAUSE_ANSWERED_ELSEWHERE, TAG_ENTRANCE, TAG_FLOOR_CALL
 from .viper.models import Actuator, Door, find_pm_always_on
 from .viper.rtsp import DEFAULT_HOST, EXPOSED_HOST, RelayClosedError, RtspRelay
 from .viper.session import CtpConnection, ViperAuthError, ViperError, ViperPeerClosedError
@@ -170,6 +178,10 @@ class ComelitVipHub:
         self._last_grab: float | None = None
         # Held while a ring is being answered, so that the relay does not join it half answered.
         self._ring_lock = asyncio.Lock()
+        # Calls in progress by connection id, and the last ones that ended.
+        self._calls: dict[bytes, dict] = {}
+        self.call_log: deque[dict] = deque(maxlen=20)
+        self.last_missed: datetime | None = None
         self.grabs = 0
         self.grab_seconds = 0.0
         self._guard_timer: Callable[[], None] | None = None
@@ -700,9 +712,9 @@ class ComelitVipHub:
             self.last_ring = event.received_at
         # A call right after the monitor came back was ringing before Home
         # Assistant was there to hear it.
-        late = self._woke and asyncio.get_running_loop().time() - self._woke_at < LATE_RING_WINDOW
+        late = self._woke and self.hass.loop.time() - self._woke_at < LATE_RING_WINDOW
         data = {
-            "type": EVENT_RING if entrance else EVENT_INTERNAL_CALL,
+            "type": EVENT_RING if entrance else EVENT_FLOOR_CALL if event.tag == TAG_FLOOR_CALL else EVENT_INTERNAL_CALL,
             "caller": event.caller,
             "callee": event.callee,
             "origin": event.origin,
@@ -715,6 +727,15 @@ class ComelitVipHub:
             data["entrance"] = self.config.entrance_name(event.origin)
         if event.body:
             data["detail"] = event.body.hex()
+        self._calls[event.connection] = {
+            "type": data["type"],
+            "origin": event.origin,
+            "kind": data.get("kind"),
+            "at": event.received_at,
+            "started": self.hass.loop.time(),
+            "answered": False,
+            "late": late,
+        }
         self._notify("event", data)
         self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
         if self._live is not None and self.relay is not None:
@@ -744,14 +765,38 @@ class ComelitVipHub:
 
     @callback
     def _on_call_end(self, event: RingEvent, cause: int | None) -> None:
-        """Report the end of a call."""
-        data = {
-            "type": EVENT_CALL_ENDED,
-            "caller": event.caller,
-            "origin": event.origin,
-            "cause": cause,
-            "timestamp": datetime.now(UTC).isoformat(),
-        }
+        """Report the end of a call, and whether anybody here answered it."""
+        call = self._calls.pop(event.connection, None) or {}
+        answered = bool(call.get("answered"))
+        duration = round(self.hass.loop.time() - call["started"], 1) if call else None
+        now = datetime.now(UTC)
+        base = {"caller": event.caller, "origin": event.origin, "cause": cause, "timestamp": now.isoformat()}
+        if call.get("kind"):
+            base["kind"] = call["kind"]
+        if not answered:
+            # Cause 10 is what a wired monitor showed when the wall monitor took
+            # the call. Without it, a call somebody answered at the wall monitor
+            # cannot be told from one nobody answered.
+            elsewhere = cause == CAUSE_ANSWERED_ELSEWHERE
+            if not elsewhere:
+                self.last_missed = now
+            outcome = {"type": EVENT_ANSWERED_ELSEWHERE if elsewhere else EVENT_MISSED_CALL, **base}
+            self._notify("event", outcome)
+            self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **outcome})
+        if call:
+            self.call_log.append(
+                {
+                    "at": call["at"].isoformat(),
+                    "type": call["type"],
+                    "kind": call["kind"],
+                    "origin": call["origin"],
+                    "late": call["late"],
+                    "answered_here": answered,
+                    "seconds": duration,
+                    "cause": cause,
+                }
+            )
+        data = {"type": EVENT_CALL_ENDED, **base, "answered": answered, "duration": duration}
         self._notify("event", data)
         self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
         target = self._captures_owed.pop(event.connection, None)
@@ -889,6 +934,30 @@ class ComelitVipHub:
         """Return the call the panel raised that is still up, if any."""
         return self.session.inbound_call()
 
+    @property
+    def call_state(self) -> str:
+        """Return what the intercom is doing, as far as this session can see."""
+        ring = self._ring()
+        if ring is not None:
+            return CALL_ANSWERED if ring.answered else CALL_RINGING
+        return CALL_LIVE_VIEW if self._live is not None else CALL_IDLE
+
+    @callback
+    def _mark_answered(self, ring: CtpConnection) -> None:
+        """Note that this ring was answered here, and say so once."""
+        call = self._calls.get(ring.peer_id)
+        if call is None or call["answered"]:
+            return
+        call["answered"] = True
+        data = {
+            "type": EVENT_ANSWERED,
+            "origin": call["origin"],
+            "kind": call["kind"],
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
+        self._notify("event", data)
+        self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
+
     def _ring_for(self, target: str) -> CtpConnection | None:
         """Return the ring from the entrance ``target`` that can be joined for its picture and sound, if any."""
         ring = self._ring()
@@ -942,6 +1011,7 @@ class ComelitVipHub:
         await self.session.answer(ring)
         if ring.ended.is_set():
             raise ViperError("the call ended while it was being answered; nothing was released. Press again")
+        self._mark_answered(ring)
         await self.session.open_door_in_call(ring, door.address, door.output_index or 1)
         _LOGGER.info("released %s inside the call", door.name)
         if for_this and not ring.ended.is_set():
@@ -964,6 +1034,7 @@ class ComelitVipHub:
             if call is not None and call.inbound is ring and not call.voice:
                 await call.close()
             await self.session.answer(ring)
+            self._mark_answered(ring)
 
     @callback
     def _ring_view_closed(self, ring: CtpConnection) -> None:

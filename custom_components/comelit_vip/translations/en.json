@@ -82,7 +82,11 @@
             "state": {
               "ring": "Ring",
               "call_ended": "Call ended",
-              "internal_call": "Internal call"
+              "internal_call": "Internal call",
+              "floor_call": "Floor call",
+              "answered": "Answered",
+              "answered_elsewhere": "Answered elsewhere",
+              "missed_call": "Missed call"
             }
           }
         },
@@ -148,6 +152,21 @@
     "sensor": {
       "last_connected": {
         "name": "Last connected"
+      },
+      "call_state": {
+        "name": "Call",
+        "state": {
+          "idle": "Idle",
+          "ringing": "Ringing",
+          "answered": "Answered",
+          "live_view": "Live view"
+        }
+      },
+      "last_ring": {
+        "name": "Last ring"
+      },
+      "last_missed": {
+        "name": "Last missed call"
       }
     }
   },

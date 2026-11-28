@@ -65,15 +65,15 @@ is the one to use for reliable events.
 | Capability | Protocol | Status | Mode | Notes |
 |---|---|---|---|---|
 | Entrance ring | inbound INVITE `0x0001`, tag `PP` | upstream | any | Event `ring`. In Building mode Home Assistant has to reconnect first, after the call woke the monitor. |
-| Floor call (flat-door bell) | inbound INVITE, tag `FF` | planned | any | Own event type `floor_call`. Upstream reports it as `internal_call`. |
+| Floor call (flat-door bell) | inbound INVITE, tag `FF` | added | any | Own event type `floor_call`. Upstream reports it as `internal_call`. |
 | Other inbound call (intercom, unknown tag) | inbound INVITE | upstream | any | Event `internal_call`. |
 | Call ended | RELEASE `0x000E` with a cause, or a timeout | upstream | any | Event `call_ended`. |
-| Missed call | call ended and Home Assistant did not answer | planned | any | Event `missed_call`. |
-| Answered elsewhere | RELEASE cause 10 | planned | any | Cause 10 is documented for a wired monitor only. |
+| Missed call | call ended and Home Assistant did not answer | added | any | Event `missed_call`. A call taken at the wall monitor can show as missed. |
+| Answered elsewhere | RELEASE cause 10 | added | any | Cause 10 is documented for a wired monitor only. |
 | Answer a ring | echo INVITE, CAPABILITIES `0x0003`, answer `0x000C` | added | any | Manual button only. Never automatic. |
 | Hang up | RELEASE `0x000E` cause 0 | added | any | Manual button. Also when the last viewer of an answered call leaves. |
 | Decline a ring | RELEASE during an unanswered ring | not possible | | The panel answers "busy" (cause 8). |
-| Call log on the panel | none known | not possible | | The fork will keep its own short log. |
+| Call log on the panel | none known | not possible | | The integration keeps the last 20 calls it saw, in a sensor attribute and in the diagnostics. |
 | Stored video messages | none known | not possible | | No public source reads them. |
 | Call another monitor (intercom call) | outbound INVITE to a monitor | unknown | | No source documents the media setup. Inbound intercom calls are reported. |
 
@@ -137,7 +137,7 @@ is the one to use for reliable events.
 | Connection state, last connected | | added | any | Binary sensor and sensor, diagnostic. Counters in diagnostics. |
 | Start while the monitor is asleep | address books kept in the config entry | added | any | The first setup needs the monitor awake. |
 | Reconnect on demand | | added | any | Button, diagnostic. For an automation that knows the monitor just woke. |
-| Face recognition events | `FRCG` channel notifications | planned | call | Off by default. |
+| Face recognition events | `FRCG` channel notifications | not implemented | call | Documented for a 6741W. The monitor matches faces through the Comelit cloud. Left for later. |
 | Do not disturb, mute, ringtone | none known | not possible | | |
 | Create or delete app users | UAUT activation, FACT | not possible | | Left out on purpose. They write to the panel. |
 | Cloud push registration | PUSH channel | not possible | | Left out on purpose. No cloud call. |

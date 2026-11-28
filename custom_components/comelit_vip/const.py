@@ -69,7 +69,25 @@ EVENT_CALL_ENDED: Final = "call_ended"
 # The link came back after the monitor was off the network. A ring causes
 # that, and so does a touch on the monitor's screen.
 EVENT_PANEL_WOKE: Final = "panel_woke"
-EVENT_TYPES: Final = [EVENT_RING, EVENT_INTERNAL_CALL, EVENT_CALL_ENDED]
+EVENT_FLOOR_CALL: Final = "floor_call"  # the bell at the flat door
+EVENT_ANSWERED: Final = "answered"  # Home Assistant answered the ring
+EVENT_ANSWERED_ELSEWHERE: Final = "answered_elsewhere"  # another station took the call
+EVENT_MISSED_CALL: Final = "missed_call"  # the call ended and nobody here answered
+EVENT_TYPES: Final = [
+    EVENT_RING,
+    EVENT_FLOOR_CALL,
+    EVENT_INTERNAL_CALL,
+    EVENT_ANSWERED,
+    EVENT_ANSWERED_ELSEWHERE,
+    EVENT_MISSED_CALL,
+    EVENT_CALL_ENDED,
+]
+
+CALL_IDLE: Final = "idle"
+CALL_RINGING: Final = "ringing"
+CALL_ANSWERED: Final = "answered"
+CALL_LIVE_VIEW: Final = "live_view"
+CALL_STATES: Final = [CALL_IDLE, CALL_RINGING, CALL_ANSWERED, CALL_LIVE_VIEW]
 
 BUS_EVENT: Final = f"{DOMAIN}_event"
 

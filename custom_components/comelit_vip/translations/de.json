@@ -45,6 +45,21 @@
     "sensor": {
       "last_connected": {
         "name": "Zuletzt verbunden"
+      },
+      "call_state": {
+        "name": "Ruf",
+        "state": {
+          "idle": "Ruhe",
+          "ringing": "Klingelt",
+          "answered": "Im Gespräch",
+          "live_view": "Live-Ansicht"
+        }
+      },
+      "last_ring": {
+        "name": "Letztes Klingeln"
+      },
+      "last_missed": {
+        "name": "Letzter verpasster Ruf"
       }
     },
     "event": {
@@ -53,6 +68,22 @@
       },
       "panel_woke": {
         "name": "Panel aufgewacht"
+      },
+      "doorbell": {
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring": "Klingeln",
+              "internal_call": "Interner Ruf",
+              "call_ended": "Ruf beendet",
+              "floor_call": "Etagenruf",
+              "answered": "Angenommen",
+              "answered_elsewhere": "Woanders angenommen",
+              "missed_call": "Verpasster Ruf"
+            }
+          }
+        },
+        "name": "Türklingel"
       }
     }
   }

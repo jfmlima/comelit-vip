@@ -69,9 +69,9 @@ async def test_floor_call_is_internal(hass, entry, panel):
     doorbell = _doorbell(hass)
 
     await panel.ring(tag=b"FF")
-    await _ring_seen(hass, doorbell, "internal_call")
+    await _ring_seen(hass, doorbell, "floor_call")
 
-    assert hass.states.get(doorbell).attributes["event_type"] == "internal_call"
+    assert hass.states.get(doorbell).attributes["event_type"] == "floor_call"
 
 
 async def test_call_ended_event(hass, entry, panel):
