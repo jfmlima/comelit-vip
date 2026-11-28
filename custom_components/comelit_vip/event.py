@@ -7,7 +7,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ComelitVipEntry
-from .const import EVENT_TYPES
+from .const import EVENT_TYPES, EVENT_VIDEO_GRABBED
 from .entity import ComelitVipEntity
 from .hub import ComelitVipHub
 
@@ -18,7 +18,11 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the doorbell event entity."""
-    async_add_entities([ComelitVipDoorbell(entry.runtime_data)])
+    hub = entry.runtime_data
+    entities: list[EventEntity] = [ComelitVipDoorbell(hub)]
+    if hub.relay is not None:
+        entities.append(ComelitVipVideoGrabbed(hub))
+    async_add_entities(entities)
 
 
 class ComelitVipDoorbell(ComelitVipEntity, EventEntity):
@@ -42,4 +46,23 @@ class ComelitVipDoorbell(ComelitVipEntity, EventEntity):
         if event_type not in EVENT_TYPES:
             return
         self._trigger_event(event_type, {k: v for k, v in data.items() if k != "type"})
+        self.async_write_ha_state()
+
+
+class ComelitVipVideoGrabbed(ComelitVipEntity, EventEntity):
+    """Fires when a clip of the entrance was recorded on demand; carries its paths."""
+
+    _attr_event_types = [EVENT_VIDEO_GRABBED]  # noqa: RUF012
+    _attr_translation_key = "video_grabbed"
+
+    def __init__(self, hub: ComelitVipHub) -> None:
+        """Initialize the entity."""
+        super().__init__(hub, "video_grabbed")
+
+    def _handle_hub_event(self, kind: str, data: dict) -> None:
+        if kind == "connection":
+            self.async_write_ha_state()
+        if kind != "event" or data.get("type") != EVENT_VIDEO_GRABBED:
+            return
+        self._trigger_event(EVENT_VIDEO_GRABBED, {k: v for k, v in data.items() if k != "type"})
         self.async_write_ha_state()

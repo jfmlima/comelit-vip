@@ -8,6 +8,9 @@
     "event": {
       "doorbell": {
         "default": "mdi:bell-outline"
+      },
+      "video_grabbed": {
+        "default": "mdi:filmstrip"
       }
     },
     "button": {
@@ -16,6 +19,12 @@
       },
       "reconnect": {
         "default": "mdi:lan-connect"
+      },
+      "live_view": {
+        "default": "mdi:video"
+      },
+      "grab_video": {
+        "default": "mdi:record-rec"
       }
     },
     "sensor": {
@@ -30,6 +39,11 @@
           "on": "mdi:power-plug"
         }
       }
+    }
+  },
+  "services": {
+    "grab_video": {
+      "service": "mdi:record-rec"
     }
   }
 }

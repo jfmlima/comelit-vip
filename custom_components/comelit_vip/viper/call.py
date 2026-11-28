@@ -23,7 +23,7 @@ import contextlib
 import logging
 import secrets
 import struct
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 from .ctp import (
     FLAG_DATA,
@@ -100,6 +100,8 @@ class VideoCall:
         self.media_handles: set[int] = set()
         self.tx_handle: int | None = None
         self.released = False  # the panel ended the call
+        self.pictures = 0  # video packets with the marker bit: one per picture
+        self.on_close: Callable[[], None] | None = None
         self.release_cause: int | None = None
         self.end_reason = ""
         self._watcher: asyncio.Task | None = None
@@ -200,6 +202,7 @@ class VideoCall:
             self.audio_frames += 1
             return
         self.frames += 1
+        self.pictures += packet.marker
         if self._video_q.full():
             with contextlib.suppress(asyncio.QueueEmpty):
                 self._video_q.get_nowait()
@@ -312,6 +315,8 @@ class VideoCall:
             self._release_conn = conn
             self._pending_handles = handles
             self._signal_end()
+            if self.on_close is not None:
+                self.on_close()
         for task in (self._watcher, self._media_watcher, self._refresher):
             if task is not None:
                 await end_task(task)

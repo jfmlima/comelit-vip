@@ -118,6 +118,10 @@ class RelayBusyError(Exception):
     """A call is already up towards another entrance."""
 
 
+class RelayClosedError(Exception):
+    """The relay may not place a call now. Not a failure: the answer is 503, without a word."""
+
+
 class RtspError(Exception):
     """A request that will be answered with a status and then dropped."""
 
@@ -309,6 +313,13 @@ class RtspRelay:
             return None
         return episode
 
+    async def end_session(self) -> None:
+        """End the call and disconnect its viewers, so that none waits on a stream that is over."""
+        await self.abandon_call()
+        for client in list(self._clients):
+            if client.playing:
+                self._drop(client)
+
     async def abandon_call(self) -> None:
         """End the episode, however far along it is."""
         episode = self._episode
@@ -341,6 +352,11 @@ class RtspRelay:
                     call = await self._call_factory(episode.target)
                 except asyncio.CancelledError:
                     raise
+                except RelayClosedError as err:
+                    if not dialled:
+                        episode.failure = err
+                    failed = True
+                    return
                 except Exception as err:
                     if not dialled:
                         episode.failure = err
@@ -381,9 +397,11 @@ class RtspRelay:
         finally:
             episode.ready.set()
             if episode.call is not None:
+                # Shielded: this task is usually being cancelled here, and a
+                # close cut short would leave the call, and the bus, held.
+                call, episode.call = episode.call, None
                 with contextlib.suppress(Exception):
-                    await episode.call.close()
-                episode.call = None
+                    await asyncio.shield(call.close())
             if self._episode is episode:
                 self._episode = None
             if failed:
@@ -661,6 +679,10 @@ class RtspRelay:
             await self._ensure_call(target)
         except RelayBusyError as err:
             self.log.info("refusing an RTSP client: %s", err)
+            await self._reply(writer, 503, "Service Unavailable", cseq)
+            return False
+        except RelayClosedError as err:
+            self.log.debug("refusing an RTSP client: %s", err)
             await self._reply(writer, 503, "Service Unavailable", cseq)
             return False
         except Exception as err:

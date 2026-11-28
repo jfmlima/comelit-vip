@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ComelitVipEntry
 from .const import DOMAIN
-from .entity import ComelitVipEntity
+from .entity import ComelitVipEntity, async_initiator
 from .hub import ComelitVipHub, PanelAsleepError
 from .viper.models import Actuator, Door
 from .viper.session import ViperError
@@ -33,6 +33,8 @@ async def async_setup_entry(
     if hub.relay is not None:
         only = len(config.entrances) == 1
         entities += [ComelitVipSnapshotButton(hub, address, name, only=only) for name, address in config.entrances]
+        entities += [ComelitVipLiveViewButton(hub, address, name, only=only) for name, address in config.entrances]
+        entities.append(ComelitVipGrabButton(hub))
     async_add_entities(entities)
 
 
@@ -124,6 +126,50 @@ class ComelitVipSnapshotButton(ComelitVipEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Press the button."""
         try:
-            await self.hub.async_capture_snapshot(self.address)
+            by = await async_initiator(self.hass, self._context, "the snapshot button")
+            await self.hub.async_capture_snapshot(self.address, by=by)
         except ViperError as err:
             raise HomeAssistantError(f"could not take a picture from the entrance panel at {self.address}: {err}") from err
+
+
+class ComelitVipLiveViewButton(ComelitVipEntity, ButtonEntity):
+    """Allows one live view of an entrance: press, then open the camera.
+
+    Opening the camera alone starts nothing. A call to the entrance holds the
+    shared bus, and cameras are opened by dashboards and keep-alives that
+    nobody asked.
+    """
+
+    def __init__(self, hub: ComelitVipHub, address: str, name: str, *, only: bool) -> None:
+        """Set up the button for one entrance, keyed by its address."""
+        super().__init__(hub, f"live_view_{address}")
+        self.address = address
+        if only:
+            self._attr_translation_key = "live_view"
+        else:
+            self._attr_name = f"Start live view {name or address}"
+
+    async def async_press(self) -> None:
+        """Press the button."""
+        try:
+            self.hub.arm_live_view(self.address, await async_initiator(self.hass, self._context, "the live view button"))
+        except ViperError as err:
+            raise HomeAssistantError(f"no live view: {err}") from err
+
+
+class ComelitVipGrabButton(ComelitVipEntity, ButtonEntity):
+    """Records a short clip of the first entrance, with the defaults of the grab_video action."""
+
+    _attr_translation_key = "grab_video"
+
+    def __init__(self, hub: ComelitVipHub) -> None:
+        """Initialize the entity."""
+        super().__init__(hub, "grab_video")
+
+    async def async_press(self) -> None:
+        """Press the button."""
+        try:
+            by = await async_initiator(self.hass, self._context, "the grab video button")
+            await self.hub.async_grab_video(snapshot=True, by=by)
+        except ViperError as err:
+            raise HomeAssistantError(f"no video was grabbed: {err}") from err

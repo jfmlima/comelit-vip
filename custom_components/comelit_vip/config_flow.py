@@ -26,6 +26,8 @@ from .const import (
     CONF_CALL_BUDGET,
     CONF_EXPOSE_STREAM,
     CONF_KEEPALIVE_INTERVAL,
+    CONF_LIVE_VIEW,
+    CONF_LIVE_VIEW_SECONDS,
     CONF_MONITOR_MODE,
     CONF_RECONNECT_MAX,
     CONF_RECORD_ON_RING,
@@ -38,6 +40,7 @@ from .const import (
     CONF_USER_SLOT,
     CONF_WEB_PORT,
     DEFAULT_CALL_BUDGET,
+    DEFAULT_LIVE_VIEW_SECONDS,
     DEFAULT_PORT,
     DEFAULT_RECORD_SECONDS,
     DEFAULT_RTSP_PORT,
@@ -46,9 +49,11 @@ from .const import (
     DOMAIN,
     MAX_CALL_BUDGET,
     MAX_KEEPALIVE_INTERVAL,
+    MAX_LIVE_VIEW_SECONDS,
     MAX_RECONNECT_MAX,
     MIN_CALL_BUDGET,
     MIN_KEEPALIVE_INTERVAL,
+    MIN_LIVE_VIEW_SECONDS,
     MIN_RECONNECT_MAX,
     MODE_AUTO,
     MODE_BUILDING,
@@ -233,6 +238,7 @@ class ComelitVipOptionsFlow(OptionsFlow):
             user_input[CONF_RECORD_SECONDS] = int(user_input[CONF_RECORD_SECONDS])
             user_input[CONF_RTSP_PORT] = int(user_input[CONF_RTSP_PORT])
             user_input[CONF_CALL_BUDGET] = int(user_input[CONF_CALL_BUDGET])
+            user_input[CONF_LIVE_VIEW_SECONDS] = int(user_input[CONF_LIVE_VIEW_SECONDS])
             # Left empty, these two take the default of the monitor's mode.
             for key in (CONF_KEEPALIVE_INTERVAL, CONF_RECONNECT_MAX):
                 if user_input.get(key) is None:
@@ -262,6 +268,18 @@ class ComelitVipOptionsFlow(OptionsFlow):
                         options=[MODE_AUTO, MODE_BUILDING, MODE_KIT],
                         mode=SelectSelectorMode.DROPDOWN,
                         translation_key=CONF_MONITOR_MODE,
+                    )
+                ),
+                vol.Optional(CONF_LIVE_VIEW, default=options.get(CONF_LIVE_VIEW, False)): BooleanSelector(),
+                vol.Optional(
+                    CONF_LIVE_VIEW_SECONDS, default=options.get(CONF_LIVE_VIEW_SECONDS, DEFAULT_LIVE_VIEW_SECONDS)
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_LIVE_VIEW_SECONDS,
+                        max=MAX_LIVE_VIEW_SECONDS,
+                        step=1,
+                        mode=NumberSelectorMode.BOX,
+                        unit_of_measurement="s",
                     )
                 ),
                 vol.Optional(CONF_CALL_BUDGET, default=options.get(CONF_CALL_BUDGET, DEFAULT_CALL_BUDGET)): NumberSelector(

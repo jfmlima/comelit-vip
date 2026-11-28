@@ -14,8 +14,11 @@ Comelit account, no polling.
 |---|---|
 | `button.*` | One per entry in the panel's door and actuator address books. Fires the relay. Reconnects first if the link is down. |
 | `event.*_doorbell` | `ring` when somebody is at an entrance panel, `internal_call` for a call raised anywhere else, `call_ended` when either finishes. Also on the bus as `comelit_vip_event`. |
-| `camera.*_entrance` | One per entrance panel. Shows the last still, not a live picture. |
-| `button.*_update_snapshot` | One per entrance panel. Takes a fresh still. |
+| `camera.*_entrance` | One per entrance panel. Shows the last still, or a grey placeholder. Its stream works after **Start live view**. |
+| `button.*_start_live_view` | One per entrance panel. Allows one call to the entrance for the next 20 seconds. Needs the option. |
+| `button.*_update_snapshot` | One per entrance panel. Takes a fresh still. This places a call. Needs the option. |
+| `button.*_grab_video` | Records a 10 second clip and a still. This places a call. Needs the option. |
+| `event.*_video_grabbed` | Fires when a clip was grabbed. Carries its paths. |
 | `binary_sensor.*_connection` | The link to the monitor. Diagnostic. |
 | `binary_sensor.*_power_management_always_on` | The monitor's `pm-always-on` flag. Off means it sleeps between calls. Diagnostic. |
 | `sensor.*_last_connected` | When the link last came up. Diagnostic. |
@@ -165,6 +168,8 @@ your access point reports that the monitor joined the Wi-Fi.
 | Record on ring | off | Save a clip when somebody rings. |
 | Clip length | 15 s | How long that clip runs. |
 | Folder | `comelit_vip` inside Home Assistant's media folder | Where clips are written. Must be a media folder or an allowed path. On Home Assistant OS and in Docker that is `/media/comelit_vip`; in a venv it is `media/comelit_vip` under the configuration directory. |
+| Live view without a ring | off | Allows calls of Home Assistant's own to the entrance. Kit mode only. |
+| Longest call to the entrance | 30 s | Such a call is hung up after this time, 10 to 120. |
 | Seconds of call per minute on the shared bus | 45 | How long the relay's own calls may hold the bus within a minute, 5 to 60. |
 | Monitor mode | automatic | Building or Kit. Automatic infers it from `pm-always-on`. |
 | Keep-awake interval | by mode | Seconds of silence before a `server-info` probe, 10 to 240. Empty: 30 in Kit mode, 240 otherwise. |
@@ -172,14 +177,91 @@ your access point reports that the monitor joined the Wi-Fi.
 
 ## Video
 
-The panel sends video only inside a call. A call starts when something opens
-the stream and ends a couple of seconds after the last viewer leaves. Home
-Assistant's stream component counts as a viewer and holds the stream for
-thirty seconds after you close the picture.
+The panel sends video only inside a call. A call holds the Simplebus riser,
+which all flats share. So this integration is careful with calls.
 
-Measured on a 6741W: one video request buys about 35 seconds of video,
-repeating it buys about 60, and then the panel goes quiet without ending the
-call. The request is repeated every 15 seconds.
+There are two kinds of call:
+
+- **A ring.** Somebody rang. The bus is in use anyway.
+- **A call of Home Assistant's own** to the entrance, when nobody rang. Comelit
+  calls it self activation. It works in Kit mode only.
+
+### Kit mode, bus-friendly
+
+Calls of Home Assistant's own are **off by default**. The option **Live view
+without a ring** switches them on. Even then:
+
+- Only an explicit action starts one: the button **Start live view**, the
+  button **Update snapshot**, the button or action **Grab video**, and the two
+  ring options if you turned them on.
+- Opening the camera never starts one. Dashboards, still pictures, stream
+  preloading and the stream keep-alive all open the camera without anybody
+  asking. The stream answers `503` unless a button allowed a call in the last
+  20 seconds.
+- A call is hung up after 30 seconds, whoever is still watching. The option
+  **Longest call to the entrance** allows 10 to 120.
+- A call is hung up within 2 seconds after the last viewer left.
+- A ring ends a call of our own at once. No call is placed while a ring or
+  another call is up, and none is placed again after the panel said "busy".
+- The camera's still picture is the last snapshot, or a grey placeholder. A
+  still never places a call.
+
+To watch: press **Start live view**, then open the camera within 20 seconds.
+One press allows one call.
+
+The diagnostics count these calls and their seconds, and list the last 20 with
+who or what started each.
+
+What stays off the bus: the keep-awake probe, the registration, reading the
+configuration. The monitor answers those by itself. A door release and an
+actuator are one short command each, sent only on a button press.
+
+### Grab a video on demand
+
+The action `comelit_vip.grab_video` calls the entrance, records a clip, hangs
+up as soon as the clip is done, and returns the paths. Kit mode only. It needs
+**Live view without a ring**.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `duration` | 10 | Seconds, at most 60, and never above the longest call to the entrance. |
+| `filename` | `grab-<time>.mp4` in the clip folder | Has to end in `.mp4` and lie in a media folder or an allowed path. |
+| `snapshot` | false | Also save the first picture as a JPEG next to the clip. |
+| `device_id` or `entry_id` | the only intercom | Which intercom, if there are several. |
+
+It answers with `video`, `snapshot`, `duration`, `frames` and `entrance`, and
+with `cut_short_by` if a ring or the time limit ended the call early. It also
+fires `comelit_vip_event` with `type: video_grabbed` and the same fields.
+
+It is refused, and never queued, in Building mode, while a ring or call is up,
+while the bus guard is tripped, and within 30 seconds of the last grab.
+
+The button **Grab video** does the same with the defaults and a snapshot.
+
+Grab ten seconds and send them to the phones:
+
+```yaml
+automation:
+  - alias: Entrance clip to the phones
+    triggers:
+      - trigger: state
+        entity_id: input_button.look_at_the_entrance
+    actions:
+      - action: comelit_vip.grab_video
+        data:
+          duration: 10
+          snapshot: true
+        response_variable: clip
+      - action: notify.mobile_app_phone
+        data:
+          title: Entrance
+          message: "{{ clip.duration }} s, {{ clip.frames }} pictures"
+          data:
+            video: "{{ clip.video | replace('/media/', '/media/local/') }}"
+            image: "{{ clip.snapshot | replace('/media/', '/media/local/') }}"
+```
+
+### What a call gives
 
 ### The bus guard
 
@@ -209,17 +291,11 @@ unanswered ring keeps the panel busy for about a minute. The panel releases
 an answered call when it ends; an unanswered ring it never releases, so the
 doorbell reports "call ended" with no cause two minutes after such a ring.
 
-Two options start a call on their own: taking a still on a ring and recording
-a clip on a ring. Both are off by default. Because the panel refuses an
-outbound call during a ring, both wait for the ring to end and then dial the
-entrance that rang, so the picture is of whoever is still at the door
-afterwards. Only a visitor's ring counts; a floor call takes no picture. If a
-call to another entrance is already up, the picture is skipped and both
-addresses are logged.
-
-Nothing else starts a call. The camera entity serves the last still rather than
-a live picture because Home Assistant requests a picture whenever a camera is
-on screen, and each request would hold a call open.
+Two options place a call on their own: taking a still after a ring and
+recording a clip after a ring. Both are off by default, and both also need
+**Live view without a ring**. Because the panel refuses an outbound call during
+a ring, both wait for the ring to end and then call the entrance that rang.
+Only a visitor's ring counts; a floor call takes no picture.
 
 Expect the first frame two to three seconds after the stream opens, at 320x240
 and roughly 12 fps.

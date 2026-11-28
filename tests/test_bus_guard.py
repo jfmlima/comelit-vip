@@ -440,6 +440,8 @@ async def test_guard_is_shown_and_reported(hass, panel, monkeypatch):
         assert hass.states.get(sensor).state == "off"
         assert hub.relay.guard.budget == 20
         hub.relay._clients.add(_Viewer())
+        hub.live_view = True
+        hub.arm_live_view(ENTRANCE, "a test")
         await hub.relay._ensure_call(ENTRANCE)
 
         await panel.end_call(0)

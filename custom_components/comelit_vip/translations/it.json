@@ -56,14 +56,18 @@
           "keepalive_interval": "Intervallo di keep-alive in secondi (vuoto: secondo la modalità)",
           "reconnect_max": "Attesa massima tra i tentativi di riconnessione in secondi (vuoto: secondo la modalità)",
           "monitor_mode": "Modalità del monitor (DIP switch S3-1)",
-          "call_budget": "Secondi di chiamata al minuto sul bus condiviso"
+          "call_budget": "Secondi di chiamata al minuto sul bus condiviso",
+          "live_view": "Video dal vivo senza chiamata (chiama l'ingresso sul bus condiviso)",
+          "live_view_seconds": "Durata massima della chiamata all'ingresso in secondi"
         },
         "data_description": {
           "expose_stream": "Spento: solo Home Assistant può aprire lo stream. Acceso: qualsiasi dispositivo in rete può farlo, e ogni stream aperto tiene una chiamata sul citofono, durante la quale il monitor a parete non si può usare.",
           "keepalive_interval": "Dopo questi secondi senza notizie dal monitor, Home Assistant gli chiede lo stato. Vuoto: 30 secondi in modalità Kit, 240 altrimenti. Nessun intervallo tiene sveglio un monitor in modalità Building.",
           "reconnect_max": "L'attesa parte da 5 secondi e raddoppia fino a questo valore. Vuoto: 5 secondi in modalità Building, così Home Assistant torna entro la durata di una chiamata, 30 altrimenti. Un pulsante porta o attuatore premuto a connessione assente riconnette subito.",
           "monitor_mode": "In modalità Building il monitor spegne il Wi-Fi in standby e si risveglia solo per una chiamata o un tocco. Apriporta, attuatori e video dal vivo funzionano allora solo durante una chiamata o subito dopo. In modalità Kit resta in rete. Automatico deduce la modalità dal valore pm-always-on riferito dal monitor: spento è considerato Building.",
-          "call_budget": "Le chiamate che Home Assistant avvia per uno spettatore possono occupare il bus per questo tempo in un minuto. Una chiamata senza video non viene mai ripetuta."
+          "call_budget": "Le chiamate che Home Assistant avvia per uno spettatore possono occupare il bus per questo tempo in un minuto. Una chiamata senza video non viene mai ripetuta.",
+          "live_view": "Spento: Home Assistant non chiama mai l'ingresso di sua iniziativa. Acceso: una chiamata parte solo dopo un'azione esplicita, cioè il pulsante Avvia video dal vivo, il pulsante Aggiorna istantanea, il pulsante o l'azione Registra video, oppure le opzioni sulla chiamata qui sotto. Aprire la telecamera da sola non avvia nulla. Solo in modalità Kit. Una chiamata occupa il bus condiviso da tutti gli appartamenti.",
+          "live_view_seconds": "Una chiamata avviata da Home Assistant viene chiusa dopo questo tempo, chiunque stia ancora guardando."
         }
       }
     }
@@ -81,6 +85,16 @@
           }
         },
         "name": "Campanello"
+      },
+      "video_grabbed": {
+        "name": "Video registrato",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "video_grabbed": "Video registrato"
+            }
+          }
+        }
       }
     },
     "camera": {
@@ -94,6 +108,12 @@
       },
       "reconnect": {
         "name": "Riconnetti"
+      },
+      "live_view": {
+        "name": "Avvia video dal vivo"
+      },
+      "grab_video": {
+        "name": "Registra video"
       }
     },
     "binary_sensor": {
@@ -125,6 +145,34 @@
   "exceptions": {
     "panel_asleep": {
       "message": "Il monitor è a riposo (modalità Building). L'apertura funziona solo durante una chiamata."
+    }
+  },
+  "services": {
+    "grab_video": {
+      "name": "Registra video",
+      "description": "Chiama l'ingresso, registra un breve video, chiude la chiamata e restituisce i percorsi dei file. Solo in modalità Kit. Rifiutata durante una chiamata e più spesso di ogni 30 secondi. Richiede l'opzione Video dal vivo senza chiamata.",
+      "fields": {
+        "device_id": {
+          "name": "Citofono",
+          "description": "Il citofono, se ce n'è più di uno."
+        },
+        "entry_id": {
+          "name": "Voce di configurazione",
+          "description": "La voce di configurazione del citofono, al posto del dispositivo."
+        },
+        "duration": {
+          "name": "Durata",
+          "description": "Durata del video in secondi. Mai oltre il limite delle chiamate all'ingresso."
+        },
+        "filename": {
+          "name": "Nome del file",
+          "description": "Dove salvare il video, con estensione .mp4, in una cartella multimediale o in un percorso consentito. Vuoto: un nome con l'ora, nella cartella dei video."
+        },
+        "snapshot": {
+          "name": "Istantanea",
+          "description": "Salva anche la prima immagine come JPEG accanto al video."
+        }
+      }
     }
   }
 }

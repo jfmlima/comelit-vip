@@ -21,6 +21,22 @@ CONF_KEEPALIVE_INTERVAL: Final = "keepalive_interval"
 CONF_RECONNECT_MAX: Final = "reconnect_max"
 CONF_MONITOR_MODE: Final = "monitor_mode"
 CONF_CALL_BUDGET: Final = "call_budget"
+# Self activation: a call Home Assistant places to see the entrance when
+# nobody rang. It holds the shared bus, so it is off unless switched on, and
+# even then only an explicit action starts one.
+CONF_LIVE_VIEW: Final = "live_view"
+CONF_LIVE_VIEW_SECONDS: Final = "live_view_seconds"
+DEFAULT_LIVE_VIEW_SECONDS: Final = 30
+MIN_LIVE_VIEW_SECONDS: Final = 10
+MAX_LIVE_VIEW_SECONDS: Final = 120
+# After the action, how long a viewer has to open the stream.
+LIVE_VIEW_ARM_WINDOW: Final = 20.0
+
+GRAB_SECONDS: Final = 10
+GRAB_MAX_SECONDS: Final = 60
+GRAB_INTERVAL: Final = 30.0  # at most one grab in this many seconds
+SERVICE_GRAB_VIDEO: Final = "grab_video"
+EVENT_VIDEO_GRABBED: Final = "video_grabbed"
 # Seconds per minute the relay's own calls may hold the shared bus.
 DEFAULT_CALL_BUDGET: Final = 45
 MIN_CALL_BUDGET: Final = 5

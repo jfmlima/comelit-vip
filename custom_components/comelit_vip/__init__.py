@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import re
 
+import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT, Platform
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
@@ -15,6 +17,8 @@ from .const import (
     CONF_CALL_BUDGET,
     CONF_EXPOSE_STREAM,
     CONF_KEEPALIVE_INTERVAL,
+    CONF_LIVE_VIEW,
+    CONF_LIVE_VIEW_SECONDS,
     CONF_MONITOR_MODE,
     CONF_PANEL_CACHE,
     CONF_RECONNECT_MAX,
@@ -27,12 +31,16 @@ from .const import (
     CONF_TOKEN,
     CONF_WEB_PORT,
     DEFAULT_CALL_BUDGET,
+    DEFAULT_LIVE_VIEW_SECONDS,
     DEFAULT_PORT,
     DEFAULT_RECORD_SECONDS,
     DEFAULT_RTSP_PORT,
     DEFAULT_WEB_PORT,
     DOMAIN,
+    GRAB_MAX_SECONDS,
+    GRAB_SECONDS,
     MODE_AUTO,
+    SERVICE_GRAB_VIDEO,
 )
 from .hub import ComelitVipHub, default_record_path
 from .viper.session import ViperAuthError, ViperError
@@ -74,6 +82,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ComelitVipEntry) -> bool
         raise ConfigEntryNotReady(f"cannot reach the intercom at {entry.data[CONF_HOST]}: {err}") from err
 
     entry.runtime_data = hub
+    _register_services(hass)
     _rekey_first_entrance(hass, hub)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(async_update_options))
@@ -152,5 +161,58 @@ def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
     hub.keepalive_option = float(keepalive) if keepalive else None
     reconnect = entry.options.get(CONF_RECONNECT_MAX)
     hub.reconnect_option = float(reconnect) if reconnect else None
+    hub.live_view = entry.options.get(CONF_LIVE_VIEW, False)
+    hub.live_view_seconds = float(entry.options.get(CONF_LIVE_VIEW_SECONDS, DEFAULT_LIVE_VIEW_SECONDS))
     hub.call_budget = float(entry.options.get(CONF_CALL_BUDGET, DEFAULT_CALL_BUDGET))
     hub.async_options_changed()
+
+
+GRAB_VIDEO_SCHEMA = vol.Schema(
+    {
+        vol.Optional("entry_id"): cv.string,
+        vol.Optional("device_id"): cv.string,
+        vol.Optional("duration", default=GRAB_SECONDS): vol.All(vol.Coerce(float), vol.Range(min=1, max=GRAB_MAX_SECONDS)),
+        vol.Optional("filename"): cv.string,
+        vol.Optional("snapshot", default=False): cv.boolean,
+    }
+)
+
+
+@callback
+def _register_services(hass: HomeAssistant) -> None:
+    """Register the actions of the integration, once."""
+    if hass.services.has_service(DOMAIN, SERVICE_GRAB_VIDEO):
+        return
+
+    async def _grab_video(call: ServiceCall) -> ServiceResponse:
+        from .entity import async_initiator
+
+        hub = _hub_for(hass, call)
+        try:
+            return await hub.async_grab_video(
+                duration=call.data["duration"],
+                filename=call.data.get("filename"),
+                snapshot=call.data["snapshot"],
+                by=await async_initiator(hass, call.context, "the grab_video action"),
+            )
+        except ViperError as err:
+            raise HomeAssistantError(f"no video was grabbed: {err}") from err
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_GRAB_VIDEO, _grab_video, schema=GRAB_VIDEO_SCHEMA, supports_response=SupportsResponse.OPTIONAL
+    )
+
+
+def _hub_for(hass: HomeAssistant, call: ServiceCall) -> ComelitVipHub:
+    """Return the intercom an action is meant for: by entry, by device, or the only one."""
+    entry_id = call.data.get("entry_id")
+    if entry_id is None and (device_id := call.data.get("device_id")) is not None:
+        device = dr.async_get(hass).async_get(device_id)
+        entry_id = next(iter(device.config_entries), None) if device is not None else None
+    loaded = [entry for entry in hass.config_entries.async_loaded_entries(DOMAIN) if hasattr(entry, "runtime_data")]
+    if entry_id is None and len(loaded) == 1:
+        return loaded[0].runtime_data
+    for entry in loaded:
+        if entry.entry_id == entry_id:
+            return entry.runtime_data
+    raise ServiceValidationError("name the intercom with entry_id or device_id")

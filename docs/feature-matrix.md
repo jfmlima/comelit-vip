@@ -80,7 +80,9 @@ call still rings.
 
 | Capability | Protocol | Status | Mode | Notes |
 |---|---|---|---|---|
-| Live video, own call ("self activation") | outbound INVITE, media request `0x0011` medium `0x14`, H.264 RTP inside TCP | upstream | Kit | Uses the shared bus. See "Bus use" below. |
+| Live video, own call ("self activation") | outbound INVITE, media request `0x0011` medium `0x14`, H.264 RTP inside TCP | upstream, now opt-in | Kit | Off by default. Starts only on an explicit action, 30 s limit, yields to a ring. See "Bus use" below. |
+| Video grab on demand | the same call, recorded | added | Kit | Action `grab_video`. At most one per 30 s. Refused during a call. |
+| Still picture | none | added | any | The last snapshot or a placeholder. Never a call. |
 | Video during a ring, before answering | media request on the ring's own call | planned | any | The ring preview. It does not answer. It starts no bus session of its own. |
 | Video of an answered call | same, after the answer | planned | any | |
 | Audio from the entrance | media request medium `0x18`, voice status `0x0070` flag 1, G.711 A-law RTP PT 8 | planned | any | Only after an answer, or on an own call with sound (Kit). |
@@ -143,5 +145,5 @@ The Simplebus2 riser is shared with the other flats. A call occupies it.
 | `access`, `get-configuration`, `server-info` (JSON channels UAUT, UCFG, INFO) | no. The monitor answers by itself. | at connect; `server-info` as keep-awake |
 | Registration for calls (CTPP `0x0040` to the apartment's own address) | no | at connect, then every 15 minutes |
 | Door release `0x002D`, actuator `0x0020` | yes, one short command | only on a button press |
-| Own call to the entrance (self activation) | yes, for as long as it lasts | planned: off by default, explicit start only, 30 s limit |
+| Own call to the entrance (self activation) | yes, for as long as it lasts | off by default; explicit start only; 30 s limit; 45 s per minute; ends when a ring comes in |
 | Answering a ring, ring preview | no new session. The ring already holds the bus. | planned |

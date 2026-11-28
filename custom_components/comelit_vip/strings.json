@@ -56,14 +56,18 @@
           "keepalive_interval": "Keep-awake interval in seconds (empty: by mode)",
           "reconnect_max": "Longest wait between reconnect attempts in seconds (empty: by mode)",
           "monitor_mode": "Monitor mode (DIP switch S3-1)",
-          "call_budget": "Seconds of call per minute on the shared bus"
+          "call_budget": "Seconds of call per minute on the shared bus",
+          "live_view": "Live view without a ring (calls the entrance on the shared bus)",
+          "live_view_seconds": "Longest call to the entrance in seconds"
         },
         "data_description": {
           "expose_stream": "Off, only Home Assistant can open the stream. On, any device on the network can, and each open stream holds a call on the panel, during which the wall monitor cannot be used.",
           "keepalive_interval": "After this many seconds without a word from the monitor, Home Assistant asks it for its status. Empty: 30 seconds in Kit mode, 240 otherwise. No interval keeps a monitor in Building mode awake.",
           "reconnect_max": "The wait starts at 5 seconds and doubles up to this value. Empty: 5 seconds in Building mode, so that Home Assistant is back within the length of a call, 30 otherwise. A door or actuator button pressed while the connection is down reconnects at once.",
           "monitor_mode": "In Building mode the monitor switches its Wi-Fi off in standby and wakes only for a call or a touch. Door release, actuators and live view then work only during or right after a call. In Kit mode it stays on the network. Automatic infers the mode from the pm-always-on flag the monitor reports: off is taken as Building mode.",
-          "call_budget": "Calls that Home Assistant places for a viewer may hold the bus this long within one minute. A call that brings no video is never repeated."
+          "call_budget": "Calls that Home Assistant places for a viewer may hold the bus this long within one minute. A call that brings no video is never repeated.",
+          "live_view": "Off: Home Assistant never calls the entrance by itself. On: a call is placed only after an explicit action, that is the button Start live view, the button Update snapshot, the button or action Grab video, or the ring options below. Opening the camera alone never places one. Kit mode only. A call holds the bus that all flats share.",
+          "live_view_seconds": "A call of Home Assistant's own is hung up after this time, whoever is still watching."
         }
       }
     }
@@ -81,6 +85,16 @@
           }
         },
         "name": "Doorbell"
+      },
+      "video_grabbed": {
+        "name": "Video grabbed",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "video_grabbed": "Video grabbed"
+            }
+          }
+        }
       }
     },
     "camera": {
@@ -94,6 +108,12 @@
       },
       "reconnect": {
         "name": "Reconnect"
+      },
+      "live_view": {
+        "name": "Start live view"
+      },
+      "grab_video": {
+        "name": "Grab video"
       }
     },
     "binary_sensor": {
@@ -125,6 +145,34 @@
   "exceptions": {
     "panel_asleep": {
       "message": "The panel is asleep (Building mode). Opening works only during a call."
+    }
+  },
+  "services": {
+    "grab_video": {
+      "name": "Grab video",
+      "description": "Calls the entrance, records a short clip, hangs up, and returns the file paths. Kit mode only. Refused during a call and more often than every 30 seconds. Needs the option Live view without a ring.",
+      "fields": {
+        "device_id": {
+          "name": "Intercom",
+          "description": "The intercom, if there is more than one."
+        },
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The intercom's config entry, instead of the device."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "Length of the clip in seconds. Never longer than the limit for calls to the entrance."
+        },
+        "filename": {
+          "name": "File name",
+          "description": "Where to save the clip, ending in .mp4, in a media folder or an allowed path. Empty: a name with the time, in the clip folder."
+        },
+        "snapshot": {
+          "name": "Snapshot",
+          "description": "Also save the first picture as a JPEG next to the clip."
+        }
+      }
     }
   }
 }

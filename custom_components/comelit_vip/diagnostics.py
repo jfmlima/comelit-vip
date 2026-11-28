@@ -47,6 +47,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Comelit
         },
         "server_info": async_redact_data(hub.server_info or {}, REDACT),
         "bus_guard": hub.guard_report(),
+        "calls_of_our_own": hub.live_report(),
         "link": {
             "seconds_since_last_rx": round(hass.loop.time() - hub.session.last_rx, 1) if hub.session.last_rx else None,
             "connects": hub.connects,

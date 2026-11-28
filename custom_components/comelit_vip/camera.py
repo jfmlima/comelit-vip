@@ -11,6 +11,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import ComelitVipEntry
 from .entity import ComelitVipEntity
 from .hub import ComelitVipHub
+from .placeholder import PLACEHOLDER_JPEG
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -63,8 +64,8 @@ class ComelitVipCamera(ComelitVipEntity, Camera):
         return self.hub.stream_url("127.0.0.1", self.address)
 
     async def async_camera_image(self, width: int | None = None, height: int | None = None) -> bytes | None:
-        """Return the last still; fetching one would start a call on the panel."""
-        return self.hub.snapshots.get(self.address)
+        """Return the last still, or a placeholder. Never a fresh one: that would place a call on the shared bus."""
+        return self.hub.snapshots.get(self.address, PLACEHOLDER_JPEG)
 
     def _handle_hub_event(self, kind: str, data: dict) -> None:
         super()._handle_hub_event(kind, data)

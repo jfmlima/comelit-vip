@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 
@@ -33,3 +34,13 @@ class ComelitVipEntity(Entity):
         """Handle a hub notification."""
         if kind == "connection":
             self.async_write_ha_state()
+
+
+async def async_initiator(hass: HomeAssistant, context: Context | None, what: str) -> str:
+    """Say who or what started an action, for the log of calls to the entrance."""
+    if context is not None and context.user_id:
+        user = await hass.auth.async_get_user(context.user_id)
+        return f"{what}, user {user.name if user else context.user_id}"
+    if context is not None and context.parent_id:
+        return f"{what}, from an automation or a script"
+    return what

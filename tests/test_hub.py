@@ -10,7 +10,7 @@ from fake_panel import ENTRANCE, FakePanel, until
 from custom_components.comelit_vip.const import CONNECTION_MAX_AGE, DEFAULT_RTSP_PORT
 from custom_components.comelit_vip.hub import ComelitVipHub
 from custom_components.comelit_vip.viper.models import Actuator, Door
-from custom_components.comelit_vip.viper.rtsp import DEFAULT_HOST, EXPOSED_HOST
+from custom_components.comelit_vip.viper.rtsp import DEFAULT_HOST, EXPOSED_HOST, BusGuard
 from custom_components.comelit_vip.viper.session import ViperAuthError, ViperError, ViperRefusedError
 
 
@@ -228,6 +228,7 @@ class _FakeRelay:
     serving = None
 
     def __init__(self) -> None:
+        self.guard = BusGuard()
         self.abandoned = 0
 
     def url(self, host: str | None = None, target: str | None = None) -> str:
@@ -294,6 +295,7 @@ async def test_capture_skipped_when_busy(hub, monkeypatch):
 
     hub.config = PanelConfig.from_response(CONFIGURATION)
     hub.relay = _FakeRelay()
+    hub.live_view = True
     hub.relay.serving = "SB900009"
     ran = []
 
@@ -322,6 +324,7 @@ async def test_capture_refused_in_words(hub, monkeypatch):
 
     hub.config = PanelConfig.from_response(CONFIGURATION)
     hub.relay = _FakeRelay()
+    hub.live_view = True
     ran = []
 
     async def _refuse(target=None):

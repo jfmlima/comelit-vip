@@ -6,6 +6,9 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
 ### Fixed
 
+- Ending a stream while its call was up could leave the call open on the
+  panel: the close was cut short and no release was sent.
+
 - Video of a call was dropped as "frame on unknown handle". The panel picks
   the handle its media arrives on. The call now listens before it asks for
   media and takes RTP on any handle nobody else claimed.
@@ -18,6 +21,18 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
   for 5 s instead of being logged or reaching the next call.
 
 ### Added
+
+- Calls of Home Assistant's own to the entrance are off by default. New option
+  **Live view without a ring**. With it on, only an explicit action places a
+  call. Opening the camera stream never does.
+- New button **Start live view** per entrance: allows one call for a viewer
+  who opens the camera within 20 seconds.
+- A call of our own is hung up after 30 s (option, 10 to 120), ends at once
+  when a ring comes in, and is not placed while a call is up.
+- New action `comelit_vip.grab_video`, button **Grab video** and event
+  `video_grabbed`: record a clip on demand, hang up, return the paths.
+- The camera shows a placeholder until a still exists.
+- Diagnostics count the calls of our own and name who started each.
 
 - Bus guard. A call that brings no video, or cannot be placed, is not
   repeated. A call that ended is restarted at most twice per viewer. The
@@ -57,6 +72,10 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 - German texts for the new entities and for the "panel asleep" error.
 
 ### Changed
+
+- The camera stream no longer starts a call by itself. Press **Start live
+  view** first. The options for a still or a clip after a ring now also need
+  **Live view without a ring**.
 
 - The reconnect backoff no longer climbs to 600 s. Set the option to get the
   old behaviour.

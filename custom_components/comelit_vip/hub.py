@@ -21,6 +21,7 @@ from .const import (
     CONF_PANEL_CACHE,
     CONNECTION_MAX_AGE,
     DEFAULT_CALL_BUDGET,
+    DEFAULT_LIVE_VIEW_SECONDS,
     DEFAULT_RECONNECT_MAX,
     DEFAULT_RECORD_DIRNAME,
     DEFAULT_RECORD_SECONDS,
@@ -29,8 +30,12 @@ from .const import (
     EVENT_CALL_ENDED,
     EVENT_INTERNAL_CALL,
     EVENT_RING,
+    EVENT_VIDEO_GRABBED,
+    GRAB_INTERVAL,
+    GRAB_MAX_SECONDS,
     KEEPALIVE_INTERVAL,
     KIT_KEEPALIVE_INTERVAL,
+    LIVE_VIEW_ARM_WINDOW,
     MANUFACTURER,
     MODE_AUTO,
     MODE_BUILDING,
@@ -50,7 +55,7 @@ from .const import (
 from .viper import DeviceInfo, PanelConfig, RingEvent, VideoCall, ViperSession, async_discover
 from .viper.ctp import TAG_ENTRANCE, TAG_FLOOR_CALL
 from .viper.models import Actuator, Door, find_pm_always_on
-from .viper.rtsp import DEFAULT_HOST, EXPOSED_HOST, RtspRelay
+from .viper.rtsp import DEFAULT_HOST, EXPOSED_HOST, RelayClosedError, RtspRelay
 from .viper.session import ViperAuthError, ViperError, ViperPeerClosedError
 from .viper.tasks import end_task
 
@@ -131,6 +136,20 @@ class ComelitVipHub:
         self.keepalive_option: float | None = None
         self.call_budget: float = DEFAULT_CALL_BUDGET
         self.last_call: VideoCall | None = None
+        # Self activation: off unless switched on, and then only armed by an explicit action.
+        self.live_view = False
+        self.live_view_seconds: float = DEFAULT_LIVE_VIEW_SECONDS
+        self._armed_until = 0.0
+        self._armed_target: str | None = None
+        self._armed_by = ""
+        self._live: dict | None = None
+        self._live_timer: asyncio.TimerHandle | None = None
+        self.live_sessions = 0
+        self.live_seconds = 0.0
+        self.live_log: deque[dict] = deque(maxlen=20)
+        self._last_grab: float | None = None
+        self.grabs = 0
+        self.grab_seconds = 0.0
         self._guard_timer: Callable[[], None] | None = None
         self.reconnect_option: float | None = None
         # What the link has been through, for the sensors and the diagnostics.
@@ -247,6 +266,9 @@ class ComelitVipHub:
         if self._guard_timer is not None:
             self._guard_timer()
             self._guard_timer = None
+        if self._live_timer is not None:
+            self._live_timer.cancel()
+            self._live_timer = None
         supervisor, self._supervisor = self._supervisor, None
         if supervisor is not None:
             await end_task(supervisor)
@@ -592,6 +614,10 @@ class ComelitVipHub:
             data["detail"] = event.body.hex()
         self._notify("event", data)
         self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
+        if self._live is not None and self.relay is not None:
+            # A call came in while we look at the entrance: give way at once.
+            self._live["reason"] = "a call came in"
+            self.hass.async_create_task(self.relay.end_session(), "comelit_vip.yield")
         # The panel refuses an outbound call during a ring (RELEASE cause 8).
         if entrance and (self.snapshot_on_ring or self.record_on_ring):
             self._captures_owed[event.connection] = event.origin
@@ -749,14 +775,106 @@ class ComelitVipHub:
         except ValueError as err:
             raise ViperError(str(err)) from err
 
-    async def _start_call(self, target: str) -> VideoCall:
-        """Start a call towards one entrance, for the relay."""
-        if self.config is None or not self.config.is_entrance(target):
+    def _check_self_activation(self) -> None:
+        """Raise ViperError, in words, if a call of our own to the entrance may not be placed now."""
+        if not self.live_view:
+            raise ViperError(
+                "calls to the entrance without a ring are switched off; turn on 'Live view without a ring' in the options"
+            )
+        if self.mode == MODE_BUILDING:
+            raise ViperError("a monitor in Building mode cannot call the entrance by itself; that needs Kit mode")
+        if self.session.calls_active:
+            raise ViperError("a call is in progress; the entrance is not called while it lasts")
+        refusal = self.relay.guard.refusal(asyncio.get_running_loop().time()) if self.relay is not None else None
+        if refusal is not None:
+            raise ViperError(refusal)
+
+    def arm_live_view(self, target: str | None, by: str) -> str:
+        """Allow one call to ``target``, started by ``by``, if a viewer opens the stream soon.
+
+        This is the only way a call of our own starts. Opening the stream is
+        not enough: dashboards, still pictures, preloading and the stream
+        keep-alive all open it without anybody asking.
+        """
+        self._check_self_activation()
+        if self.config is None:
+            raise ViperError("the configuration has not been read yet")
+        target = target or self.config.entrance
+        if target is None or not self.config.is_entrance(target):
             raise ViperError(f"{target} is not an entrance panel in the configuration")
+        self._armed_until = asyncio.get_running_loop().time() + LIVE_VIEW_ARM_WINDOW
+        self._armed_target = target
+        self._armed_by = by
+        return target
+
+    async def _start_call(self, target: str) -> VideoCall:
+        """Start a call towards one entrance, for the relay, if an explicit action allowed one."""
+        loop = asyncio.get_running_loop()
+        if loop.time() > self._armed_until or self._armed_target != target:
+            raise RelayClosedError("no live view was started for this entrance; opening the stream does not start one")
+        by, self._armed_until = self._armed_by, 0.0
+        if self.session.calls_active:
+            raise RelayClosedError("a call is in progress")
         call = VideoCall(self.session, target, logger=logging.getLogger(f"{__package__}.call"))
         self.last_call = call
-        await call.open()
+        call.on_close = self._live_ended
+        self._live = {"target": target, "by": by, "started": loop.time(), "at": datetime.now(UTC), "reason": ""}
+        _LOGGER.info("calling the entrance %s, started by %s, for at most %.0f s", target, by, self.live_view_seconds)
+        try:
+            await call.open()
+        except BaseException:
+            self._live_ended()
+            raise
+        self._live_timer = loop.call_later(self.live_view_seconds, self._live_expired)
         return call
+
+    @callback
+    def _live_expired(self) -> None:
+        """Hang up a call of our own that reached its time limit."""
+        self._live_timer = None
+        if self._live is None or self.relay is None:
+            return
+        self._live["reason"] = f"the limit of {self.live_view_seconds:.0f} s"
+        self.hass.async_create_task(self.relay.end_session(), "comelit_vip.live_limit")
+
+    @callback
+    def _live_ended(self) -> None:
+        """Count a call of our own that is over, and say who started it."""
+        live, self._live = self._live, None
+        if self._live_timer is not None:
+            self._live_timer.cancel()
+            self._live_timer = None
+        if live is None:
+            return
+        seconds = round(asyncio.get_running_loop().time() - live["started"], 1)
+        call = self.last_call
+        reason = live["reason"] or (call.end_reason if call is not None else "") or "the viewer left"
+        self.live_sessions += 1
+        self.live_seconds += seconds
+        self.live_log.append(
+            {
+                "at": live["at"].isoformat(),
+                "entrance": live["target"],
+                "started_by": live["by"],
+                "seconds": seconds,
+                "ended_by": reason,
+                "video_frames": call.frames if call is not None else 0,
+            }
+        )
+        _LOGGER.info("the call to %s started by %s ended after %.1f s: %s", live["target"], live["by"], seconds, reason)
+
+    def live_report(self) -> dict:
+        """Return what calls of our own have cost the bus, for the diagnostics."""
+        return {
+            "enabled": self.live_view,
+            "max_seconds": self.live_view_seconds,
+            "sessions": self.live_sessions,
+            "seconds_total": round(self.live_seconds, 1),
+            "grabs": self.grabs,
+            "grab_seconds_total": round(self.grab_seconds, 1),
+            "in_progress": self._live is not None,
+            "recent": list(self.live_log),
+        }
 
     def stream_url(self, host: str | None = None, target: str | None = None) -> str | None:
         """Return the relay URL for the first entrance or a named one."""
@@ -766,11 +884,12 @@ class ComelitVipHub:
             return self.relay.url(DEFAULT_HOST, target)
         return self.relay.url(host or self.rtsp_host or self.local_ip or DEFAULT_HOST, target)
 
-    async def _dial(self, target: str | None) -> tuple[str, str]:
+    async def _dial(self, target: str | None, by: str) -> tuple[str, str]:
         """Start the call for a capture; return the entrance and the relay URL.
 
-        Raises ViperError, in words, for whatever stops the call: no entrance,
-        a call towards another entrance, or the panel refusing.
+        Raises ViperError, in words, for whatever stops the call: calls of
+        our own switched off, no entrance, a call in progress, or the panel
+        refusing.
         """
         if self.config is None:
             raise ViperError("the configuration has not been read yet")
@@ -783,13 +902,18 @@ class ComelitVipHub:
         url = self.stream_url("127.0.0.1", target)
         if url is None:
             raise ViperError("the video relay is not running")
+        if busy is None:
+            self.arm_live_view(target, by)
         if self.relay is not None:
-            await self.relay.prepare(target)
+            try:
+                await self.relay.prepare(target)
+            except RelayClosedError as err:
+                raise ViperError(str(err)) from err
         return target, url
 
-    async def async_capture_snapshot(self, target: str | None = None) -> None:
-        """Take a still from an entrance camera and keep it."""
-        target, url = await self._dial(target)
+    async def async_capture_snapshot(self, target: str | None = None, *, by: str = "the snapshot on ring option") -> None:
+        """Take a still from an entrance camera and keep it. This places a call."""
+        target, url = await self._dial(target, by)
         code, stdout, stderr = await self._run_ffmpeg(
             ("-rtsp_transport", "tcp", "-i", url, "-frames:v", "1", "-q:v", "3", "-f", "image2", "-"),
             timeout=SNAPSHOT_TIMEOUT,
@@ -803,9 +927,9 @@ class ComelitVipHub:
         self._notify("snapshot", {"entrance": target, "bytes": len(stdout)})
 
     async def async_record_clip(self, seconds: int | None = None, *, target: str | None = None) -> str | None:
-        """Record a clip from the relay and return its path."""
+        """Record a clip from the relay and return its path. This places a call."""
         try:
-            target, url = await self._dial(target)
+            target, url = await self._dial(target, "the record on ring option")
         except ViperError as err:
             _LOGGER.error("could not record a clip: %s", err)
             return None
@@ -836,6 +960,87 @@ class ComelitVipHub:
         _LOGGER.info("saved ring clip %s", target)
         self._notify("recording", {"path": str(target)})
         return str(target)
+
+    async def async_grab_video(
+        self,
+        *,
+        duration: float = 10,
+        filename: str | None = None,
+        snapshot: bool = False,
+        by: str = "the grab_video action",
+        target: str | None = None,
+    ) -> dict:
+        """Call the entrance, record a clip, hang up, and return where the clip is.
+
+        Kit mode only, never during a call, at most one per ``GRAB_INTERVAL``,
+        and never longer than the limit for calls of our own. Nothing is
+        queued: what cannot be done now raises ViperError.
+        """
+        loop = asyncio.get_running_loop()
+        self._check_self_activation()
+        if self._last_grab is not None and loop.time() - self._last_grab < GRAB_INTERVAL:
+            wait = GRAB_INTERVAL - (loop.time() - self._last_grab)
+            raise ViperError(f"a video was grabbed a moment ago; the next one is allowed in {wait:.0f} s")
+        duration = float(max(1.0, min(float(duration), GRAB_MAX_SECONDS, self.live_view_seconds)))
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        video = Path(filename) if filename else Path(self.record_path) / f"grab-{stamp}.mp4"
+        if video.suffix.lower() != ".mp4":
+            raise ViperError("the file name has to end in .mp4")
+        if not await self.hass.async_add_executor_job(self.hass.config.is_allowed_path, str(video)):
+            raise ViperError(f"{video} is not in a media folder or in allowlist_external_dirs")
+        picture = video.with_suffix(".jpg") if snapshot else None
+        try:
+            await self.hass.async_add_executor_job(lambda: video.parent.mkdir(parents=True, exist_ok=True))
+        except OSError as err:
+            raise ViperError(f"cannot create {video.parent}: {err}") from err
+        self._last_grab = loop.time()
+        target, url = await self._dial(target, by)
+        call = self.last_call
+        args = ["-rtsp_transport", "tcp", "-i", url, "-t", str(duration), "-c", "copy"]
+        # Fragmented, so a clip cut short still plays.
+        args += ["-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-y", str(video)]
+        if picture is not None:
+            args += ["-map", "0:v", "-frames:v", "1", "-q:v", "3", "-update", "1", "-y", str(picture)]
+        started = loop.time()
+        try:
+            code, _stdout, stderr = await self._run_ffmpeg(args, timeout=duration + RECORD_GRACE, capture=False)
+        finally:
+            # The clip is done: hang up now rather than when the idle time is over.
+            if self.relay is not None and self._live is not None:
+                await self.relay.end_session()
+        seconds = round(loop.time() - started, 1)
+        self.grabs += 1
+        self.grab_seconds += seconds
+        # Whatever ended the call before we did: a call coming in, the time limit, the panel.
+        ended_by = self.live_log[-1]["ended_by"] if self.live_log else ""
+        aborted = "" if ended_by == "the viewer left" else ended_by
+        if code != 0 and not aborted:
+            _LOGGER.debug("ffmpeg ended with %s: %s", code, stderr.decode(errors="replace").strip())
+        size = await self.hass.async_add_executor_job(lambda: video.stat().st_size if video.exists() else 0)
+        if size == 0:
+            reason = aborted or stderr.decode(errors="replace").strip() or "no video arrived"
+            raise ViperError(f"no video was recorded: {reason}")
+        result: dict = {
+            "video": str(video),
+            "snapshot": None,
+            "duration": seconds,
+            "frames": call.pictures if call is not None else 0,
+            "entrance": target,
+            "started_by": by,
+        }
+        if aborted:
+            result["cut_short_by"] = aborted
+        if picture is not None:
+            still = await self.hass.async_add_executor_job(lambda: picture.read_bytes() if picture.exists() else b"")
+            if still:
+                result["snapshot"] = str(picture)
+                self.snapshots[target] = still
+                self.snapshots_at[target] = datetime.now(UTC)
+                self._notify("snapshot", {"entrance": target, "bytes": len(still)})
+        data = {"type": EVENT_VIDEO_GRABBED, "timestamp": datetime.now(UTC).isoformat(), **result}
+        self._notify("event", data)
+        self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
+        return result
 
     # ------------------------------------------------------------------ ffmpeg
     async def _run_ffmpeg(self, args: Sequence[str], *, timeout: float, capture: bool) -> tuple[int, bytes, bytes]:

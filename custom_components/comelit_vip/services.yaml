@@ -1,0 +1,25 @@
+grab_video:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: comelit_vip
+    entry_id:
+      selector:
+        config_entry:
+          integration: comelit_vip
+    duration:
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 60
+          unit_of_measurement: s
+    filename:
+      example: /media/comelit_vip/visitor.mp4
+      selector:
+        text:
+    snapshot:
+      default: false
+      selector:
+        boolean:

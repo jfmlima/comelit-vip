@@ -28,11 +28,22 @@
     "button": {
       "reconnect": {
         "name": "Neu verbinden"
+      },
+      "live_view": {
+        "name": "Live ansehen"
+      },
+      "grab_video": {
+        "name": "Video aufnehmen"
       }
     },
     "sensor": {
       "last_connected": {
         "name": "Zuletzt verbunden"
+      }
+    },
+    "event": {
+      "video_grabbed": {
+        "name": "Video aufgenommen"
       }
     }
   }

@@ -9,6 +9,7 @@ from fake_panel import CONFIGURATION
 
 from custom_components.comelit_vip.hub import ComelitVipHub
 from custom_components.comelit_vip.viper.models import PanelConfig
+from custom_components.comelit_vip.viper.rtsp import BusGuard
 
 
 @pytest.fixture
@@ -18,12 +19,14 @@ def hub(hass, tmp_path):
     hub.config = PanelConfig.from_response(CONFIGURATION)
     hub.record_path = str(tmp_path)
     hub.relay = _FakeRelay()
+    hub.live_view = True  # these tests place calls of our own
     return hub
 
 
 class _FakeRelay:
     viewers = 0
     serving = None
+    guard = BusGuard()
 
     def url(self, host=None, target=None):
         return f"rtsp://{host or '127.0.0.1'}:8554/comelit"
