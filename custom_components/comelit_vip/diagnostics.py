@@ -63,6 +63,13 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Comelit
             "last_disconnected": hub.last_disconnected.isoformat() if hub.last_disconnected else None,
             "last_disconnect_reason": hub.last_disconnect_reason,
             "last_error": hub.last_error,
+            "probing_while_down": hub.probing,
+            "probe_interval": hub.probe_interval,
+            "wakes": hub.wakes,
+            "last_wake": hub.last_wake.isoformat() if hub.last_wake else None,
+            "last_down_seconds": hub.last_down_seconds,
+            # From the port answering to the registration for calls.
+            "last_connect_seconds": hub.last_connect_seconds,
             "last_command_before_drop": hub.last_command_before_drop,
         },
         "device": {

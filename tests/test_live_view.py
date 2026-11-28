@@ -188,9 +188,8 @@ async def test_call_is_hung_up_at_the_time_limit(on, panel):
 
     await hub.relay._ensure_call(ENTRANCE)
     await panel.push_video(b"\x65picture", payload_type=99)
-    await until(lambda: hub.relay._episode is None)
+    await until(lambda: hub.relay._episode is None and viewer.gone)
 
-    assert viewer.gone
     assert panel.calls == 1
     assert "limit" in hub.live_log[-1]["ended_by"]
     await until(lambda: panel.call_releases == [0])
@@ -204,9 +203,8 @@ async def test_a_ring_ends_our_call_at_once(hass, on, panel):
     await hub.relay._ensure_call(ENTRANCE)
 
     await panel.ring()
-    await until(lambda: hub.relay._episode is None)
+    await until(lambda: hub.relay._episode is None and viewer.gone)
 
-    assert viewer.gone
     assert hub.live_log[-1]["ended_by"] == "a call came in"
     assert panel.calls == 1
 

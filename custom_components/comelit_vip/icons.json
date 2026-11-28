@@ -11,6 +11,9 @@
       },
       "video_grabbed": {
         "default": "mdi:filmstrip"
+      },
+      "panel_woke": {
+        "default": "mdi:sleep-off"
       }
     },
     "button": {

@@ -54,20 +54,22 @@
           "record_path": "Folder for clips",
           "snapshot_on_ring": "Take a picture when somebody rings",
           "keepalive_interval": "Keep-awake interval in seconds (empty: by mode)",
-          "reconnect_max": "Longest wait between reconnect attempts in seconds (empty: by mode)",
+          "reconnect_max": "Kit mode: longest wait between reconnect attempts in seconds (empty: 30)",
           "monitor_mode": "Monitor mode (DIP switch S3-1)",
           "call_budget": "Seconds of call per minute on the shared bus",
           "live_view": "Live view without a ring (calls the entrance on the shared bus)",
-          "live_view_seconds": "Longest call to the entrance in seconds"
+          "live_view_seconds": "Longest call to the entrance in seconds",
+          "probe_interval": "Wake probe interval in seconds"
         },
         "data_description": {
           "expose_stream": "Off, only Home Assistant can open the stream. On, any device on the network can, and each open stream holds a call on the panel, during which the wall monitor cannot be used.",
           "keepalive_interval": "After this many seconds without a word from the monitor, Home Assistant asks it for its status. Empty: 30 seconds in Kit mode, 240 otherwise. No interval keeps a monitor in Building mode awake.",
-          "reconnect_max": "The wait starts at 5 seconds and doubles up to this value. Empty: 5 seconds in Building mode, so that Home Assistant is back within the length of a call, 30 otherwise. A door or actuator button pressed while the connection is down reconnects at once.",
+          "reconnect_max": "In Kit mode the wait starts at 5 seconds and doubles up to this value. A door or actuator button pressed while the connection is down reconnects at once.",
           "monitor_mode": "In Building mode the monitor switches its Wi-Fi off in standby and wakes only for a call or a touch. Door release, actuators and live view then work only during or right after a call. In Kit mode it stays on the network. Automatic infers the mode from the pm-always-on flag the monitor reports: off is taken as Building mode.",
           "call_budget": "Calls that Home Assistant places for a viewer may hold the bus this long within one minute. A call that brings no video is never repeated.",
           "live_view": "Off: Home Assistant never calls the entrance by itself. On: a call is placed only after an explicit action, that is the button Start live view, the button Update snapshot, the button or action Grab video, or the ring options below. Opening the camera alone never places one. Kit mode only. A call holds the bus that all flats share.",
-          "live_view_seconds": "A call of Home Assistant's own is hung up after this time, whoever is still watching."
+          "live_view_seconds": "A call of Home Assistant's own is hung up after this time, whoever is still watching.",
+          "probe_interval": "While the connection is down and the monitor is not known to be in Kit mode, Home Assistant tries the monitor's port this often. A try is a plain TCP connect. The token is only sent once the port answers. Nothing of it reaches the bus."
         }
       }
     }
@@ -92,6 +94,16 @@
           "event_type": {
             "state": {
               "video_grabbed": "Video grabbed"
+            }
+          }
+        }
+      },
+      "panel_woke": {
+        "name": "Panel woke",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "panel_woke": "Panel woke"
             }
           }
         }

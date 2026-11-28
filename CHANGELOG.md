@@ -26,6 +26,16 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
 ### Added
 
+- Wake probe. While the link is down and the monitor is not in Kit mode, its
+  port is tried every 3 s (option) instead of backing off. A try sends
+  nothing. Not during a storm of closes by the panel.
+- On a reconnect the registration for calls comes before the configuration
+  is read again.
+- Ring events carry `late`: true if the call came within 10 s of a wake.
+- New event entity **Panel woke** and bus event type `panel_woke`.
+- Diagnostics: wakes, the length of the last outage, and the time from the
+  port answering to the registration.
+
 - A door button pressed during a ring from an entrance answers the ring,
   releases the door inside the call and hangs up, as the Comelit app does. A
   release on a connection of its own is never sent during a ring: a 6741W
@@ -66,8 +76,8 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
   always on**.
 - Keep-awake. In Kit mode the monitor is probed with `server-info` after 30 s
   of silence. New option **Keep-awake interval**, 10 to 240 s.
-- Fast recovery. Reconnect waits are 5, 10, 20, then 30 s. In Building mode
-  they stay at 5 s. New option for the longest wait.
+- Fast recovery. Reconnect waits are 5, 10, 20, then 30 s. New option for the
+  longest wait.
 - A door or actuator press with the link down reconnects at once, ignoring the
   backoff. It fails with an error and a persistent notification if the panel
   cannot be reached. Nothing is queued.

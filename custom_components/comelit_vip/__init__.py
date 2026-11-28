@@ -21,6 +21,7 @@ from .const import (
     CONF_LIVE_VIEW_SECONDS,
     CONF_MONITOR_MODE,
     CONF_PANEL_CACHE,
+    CONF_PROBE_INTERVAL,
     CONF_RECONNECT_MAX,
     CONF_RECORD_ON_RING,
     CONF_RECORD_PATH,
@@ -40,6 +41,7 @@ from .const import (
     GRAB_MAX_SECONDS,
     GRAB_SECONDS,
     MODE_AUTO,
+    PROBE_INTERVAL,
     SERVICE_GRAB_VIDEO,
 )
 from .hub import ComelitVipHub, default_record_path
@@ -161,6 +163,7 @@ def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
     hub.keepalive_option = float(keepalive) if keepalive else None
     reconnect = entry.options.get(CONF_RECONNECT_MAX)
     hub.reconnect_option = float(reconnect) if reconnect else None
+    hub.probe_interval = float(entry.options.get(CONF_PROBE_INTERVAL, PROBE_INTERVAL))
     hub.live_view = entry.options.get(CONF_LIVE_VIEW, False)
     hub.live_view_seconds = float(entry.options.get(CONF_LIVE_VIEW_SECONDS, DEFAULT_LIVE_VIEW_SECONDS))
     hub.call_budget = float(entry.options.get(CONF_CALL_BUDGET, DEFAULT_CALL_BUDGET))

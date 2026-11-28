@@ -113,6 +113,11 @@ class FakePanel:
         self.talk_frames: list[bytes] = []
         # Added to what ``get-configuration`` returns.
         self.extra_configuration: dict = {}
+        # A call that is already ringing when the client registers: its tag.
+        # The panel delivers it to the new registration.
+        self.ring_on_register: bytes | None = None
+        # What the client asked for, in order.
+        self.log: list[str] = []
         self.channels: dict[int, str] = {}
         self.ctpp_handle: int | None = None
         self.registrations = 0
@@ -329,6 +334,7 @@ class FakePanel:
     async def _on_json(self, handle: int, payload: bytes) -> None:
         request = json.loads(payload)
         message = request.get("message")
+        self.log.append(message)
         response: dict[str, object] = {
             "message": message,
             "message-type": "response",
@@ -368,8 +374,12 @@ class FakePanel:
             if not self.answer_registration:
                 return
             self.registration_connection = peer_connection_id(packet.connection)
+            self.log.append("register")
             body = struct.pack(">H", OP_REGISTER_RESPONSE) + packet.connection + b"\x00" * 12
             await self._send_ctp(self.registration_connection, body, FLAG_DATA)
+            if self.ring_on_register is not None:
+                tag, self.ring_on_register = self.ring_on_register, None
+                await self.ring(tag=tag)
             return
         if packet.opcode == OP_RELEASE:
             self.releases += 1

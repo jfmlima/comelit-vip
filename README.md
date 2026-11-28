@@ -21,6 +21,7 @@ Comelit account, no polling.
 | `button.*_update_snapshot` | One per entrance panel. Takes a fresh still. This places a call. Needs the option. |
 | `button.*_grab_video` | Records a 10 second clip and a still. This places a call. Needs the option. |
 | `event.*_video_grabbed` | Fires when a clip was grabbed. Carries its paths. |
+| `event.*_panel_woke` | Fires when the monitor is back on the network after being off it. |
 | `binary_sensor.*_connection` | The link to the monitor. Diagnostic. |
 | `binary_sensor.*_power_management_always_on` | The monitor's `pm-always-on` flag. Off means it sleeps between calls. Diagnostic. |
 | `sensor.*_last_connected` | When the link last came up. Diagnostic. |
@@ -162,11 +163,36 @@ overrides it.
 
 What the integration does about it:
 
-| | Building mode | Kit mode or unknown |
+| | Building mode, or unknown | Kit mode |
 |---|---|---|
-| Keep-awake probe | after 240 s of silence, as upstream. No traffic keeps this monitor awake. | Kit: after 30 s of silence. Unknown: 240 s. |
-| Reconnect attempts | every 5 s, so Home Assistant is back while a call still rings | after 5, 10, 20, then every 30 s |
+| Keep-awake probe | after 240 s of silence, as upstream. No traffic keeps a sleeping monitor awake. | after 30 s of silence |
+| While the link is down | the port is tried every 3 s (option **Wake probe interval**) | reconnect after 5, 10, 20, then every 30 s |
 | Door or actuator press with the link down | one quick attempt, then the error "The panel is asleep (Building mode). Opening works only during a call." | reconnects at once and retries for 20 s |
+
+### Building mode: events are best effort
+
+In Building mode Home Assistant is not connected when somebody rings. The
+ring wakes the monitor, the monitor joins the Wi-Fi, and only then can Home
+Assistant connect. This integration makes that as short as it can:
+
+- While the link is down it tries the monitor's port every 3 seconds. A try
+  is a plain TCP connect. The token is sent only once the port answers.
+- When the port answers it authenticates and registers for calls first, and
+  reads the configuration after that. The call is delivered to whoever is
+  registered.
+- A call reported within 10 seconds of such a wake carries `late: true`.
+- The event entity **Panel woke**, and `comelit_vip_event` with
+  `type: panel_woke`, fire on every wake. A touch on the monitor's screen
+  wakes it too, so this event does not mean that somebody rang.
+- The diagnostics show how long the last connect took, from the port
+  answering to the registration.
+
+Whether the panel hands a ring that is already under way to a client that
+registers late is not documented. The Comelit app works that way after a
+push, so it is likely. Expect ring events to be late or, at times, missing.
+**For reliable events use Kit mode.**
+
+None of this touches the bus.
 
 The keep-awake probe is a `server-info` request. The monitor answers it by
 itself. It starts nothing on the shared bus.
@@ -208,7 +234,8 @@ your access point reports that the monitor joined the Wi-Fi.
 | Seconds of call per minute on the shared bus | 45 | How long the relay's own calls may hold the bus within a minute, 5 to 60. |
 | Monitor mode | automatic | Building or Kit. Automatic infers it from `pm-always-on`. |
 | Keep-awake interval | by mode | Seconds of silence before a `server-info` probe, 10 to 240. Empty: 30 in Kit mode, 240 otherwise. |
-| Longest wait between reconnect attempts | by mode | 5 to 600 seconds. Empty: 5 in Building mode, 30 otherwise. |
+| Wake probe interval | 3 s | How often the monitor's port is tried while the link is down, unless the monitor is in Kit mode. 1 to 30. |
+| Longest wait between reconnect attempts | 30 s | Kit mode. 5 to 600 seconds. |
 
 ## Video
 

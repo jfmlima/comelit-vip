@@ -20,6 +20,7 @@ CONF_RECORD_PATH: Final = "record_path"
 CONF_KEEPALIVE_INTERVAL: Final = "keepalive_interval"
 CONF_RECONNECT_MAX: Final = "reconnect_max"
 CONF_MONITOR_MODE: Final = "monitor_mode"
+CONF_PROBE_INTERVAL: Final = "probe_interval"
 CONF_CALL_BUDGET: Final = "call_budget"
 # Self activation: a call Home Assistant places to see the entrance when
 # nobody rang. It holds the shared bus, so it is off unless switched on, and
@@ -65,6 +66,9 @@ DEFAULT_RECORD_DIRNAME: Final = "comelit_vip"
 EVENT_RING: Final = "ring"
 EVENT_INTERNAL_CALL: Final = "internal_call"
 EVENT_CALL_ENDED: Final = "call_ended"
+# The link came back after the monitor was off the network. A ring causes
+# that, and so does a touch on the monitor's screen.
+EVENT_PANEL_WOKE: Final = "panel_woke"
 EVENT_TYPES: Final = [EVENT_RING, EVENT_INTERNAL_CALL, EVENT_CALL_ENDED]
 
 BUS_EVENT: Final = f"{DOMAIN}_event"
@@ -73,9 +77,17 @@ BUS_EVENT: Final = f"{DOMAIN}_event"
 # configured cap (CONF_RECONNECT_MAX), which also limits these.
 RECONNECT_BACKOFF: Final = (5, 10, 20, 30)
 DEFAULT_RECONNECT_MAX: Final = 30
-# A monitor in Building mode is only reachable for the length of a call, so an
-# attempt has to be in flight when it wakes.
-BUILDING_RECONNECT_MAX: Final = 5
+# A monitor in Building mode is on the network only around a call, so a long
+# backoff misses the call that woke it. While the link is down and the mode is
+# not Kit, the port is tried at this pace instead. A try is a TCP connect and
+# nothing more: the token is only sent once the port answers. Nothing of this
+# reaches the bus.
+PROBE_INTERVAL: Final = 3.0
+MIN_PROBE_INTERVAL: Final = 1
+MAX_PROBE_INTERVAL: Final = 30
+# A call reported this soon after the link came back was probably ringing
+# before it: the ring is what woke the monitor. Such a ring is marked late.
+LATE_RING_WINDOW: Final = 10.0
 MIN_RECONNECT_MAX: Final = 5
 MAX_RECONNECT_MAX: Final = 600
 # Consecutive UAUT refusals before reauth. The panel's response code for a
@@ -121,4 +133,5 @@ def reconnect_delay(attempt: int, cap: float, steps: tuple[float, ...] = RECONNE
     """Return the wait before reconnect attempt ``attempt`` (from 0): the steps, then doubling, never above ``cap``."""
     if attempt < len(steps):
         return min(steps[attempt], cap)
-    return min(steps[-1] * 2 ** (attempt - len(steps) + 1), cap)
+    # The exponent is bounded: a link can be down for days.
+    return min(steps[-1] * 2 ** min(attempt - len(steps) + 1, 16), cap)

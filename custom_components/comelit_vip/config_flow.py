@@ -29,6 +29,7 @@ from .const import (
     CONF_LIVE_VIEW,
     CONF_LIVE_VIEW_SECONDS,
     CONF_MONITOR_MODE,
+    CONF_PROBE_INTERVAL,
     CONF_RECONNECT_MAX,
     CONF_RECORD_ON_RING,
     CONF_RECORD_PATH,
@@ -50,14 +51,17 @@ from .const import (
     MAX_CALL_BUDGET,
     MAX_KEEPALIVE_INTERVAL,
     MAX_LIVE_VIEW_SECONDS,
+    MAX_PROBE_INTERVAL,
     MAX_RECONNECT_MAX,
     MIN_CALL_BUDGET,
     MIN_KEEPALIVE_INTERVAL,
     MIN_LIVE_VIEW_SECONDS,
+    MIN_PROBE_INTERVAL,
     MIN_RECONNECT_MAX,
     MODE_AUTO,
     MODE_BUILDING,
     MODE_KIT,
+    PROBE_INTERVAL,
 )
 from .hub import default_record_path
 from .viper import PanelUser, PanelWebClient, ViperSession, async_discover
@@ -237,6 +241,7 @@ class ComelitVipOptionsFlow(OptionsFlow):
         if user_input is not None:
             user_input[CONF_RECORD_SECONDS] = int(user_input[CONF_RECORD_SECONDS])
             user_input[CONF_RTSP_PORT] = int(user_input[CONF_RTSP_PORT])
+            user_input[CONF_PROBE_INTERVAL] = int(user_input[CONF_PROBE_INTERVAL])
             user_input[CONF_CALL_BUDGET] = int(user_input[CONF_CALL_BUDGET])
             user_input[CONF_LIVE_VIEW_SECONDS] = int(user_input[CONF_LIVE_VIEW_SECONDS])
             # Left empty, these two take the default of the monitor's mode.
@@ -286,6 +291,17 @@ class ComelitVipOptionsFlow(OptionsFlow):
                     NumberSelectorConfig(
                         min=MIN_CALL_BUDGET,
                         max=MAX_CALL_BUDGET,
+                        step=1,
+                        mode=NumberSelectorMode.BOX,
+                        unit_of_measurement="s",
+                    )
+                ),
+                vol.Optional(
+                    CONF_PROBE_INTERVAL, default=options.get(CONF_PROBE_INTERVAL, int(PROBE_INTERVAL))
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_PROBE_INTERVAL,
+                        max=MAX_PROBE_INTERVAL,
                         step=1,
                         mode=NumberSelectorMode.BOX,
                         unit_of_measurement="s",

@@ -60,6 +60,8 @@ class ComelitVipConnection(ComelitVipEntity, BinarySensorEntity):
             "disconnects": hub.disconnects,
             "reconnects": max(hub.connects - 1, 0),
             "closed_by_panel_storm": hub.storm,
+            "wakes": hub.wakes,
+            "last_connect_seconds": hub.last_connect_seconds,
         }
 
 
@@ -96,7 +98,7 @@ class ComelitVipAlwaysOn(ComelitVipEntity, BinarySensorEntity):
             "mode_source": hub.mode_source,
             "sleeps_between_calls": hub.mode == MODE_BUILDING,
             "keepalive_interval": hub.keepalive_interval,
-            "reconnect_max": hub.reconnect_max,
+            "probing_while_down": hub.probing,
         }
 
 

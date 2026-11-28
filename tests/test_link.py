@@ -15,7 +15,6 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.comelit_vip.const import (
-    BUILDING_RECONNECT_MAX,
     CONF_KEEPALIVE_INTERVAL,
     CONF_MONITOR_MODE,
     CONF_RECONNECT_MAX,
@@ -121,7 +120,7 @@ async def test_always_on_off_is_building_mode(hub, panel):
 
     assert hub.mode == MODE_BUILDING
     assert hub.keepalive_interval == KEEPALIVE_INTERVAL
-    assert hub.reconnect_max == BUILDING_RECONNECT_MAX
+    assert hub.probing
 
 
 async def test_always_on_is_kit_mode(hub, panel):
@@ -132,6 +131,7 @@ async def test_always_on_is_kit_mode(hub, panel):
     assert hub.mode == MODE_KIT
     assert hub.keepalive_interval == KIT_KEEPALIVE_INTERVAL
     assert hub.reconnect_max == DEFAULT_RECONNECT_MAX
+    assert not hub.probing
 
 
 async def test_options_override_the_mode(hub, panel):
@@ -178,7 +178,7 @@ async def test_closes_by_the_panel_are_a_storm_not_an_auth_failure(hub, panel, m
         for count in range(1, STORM_COUNT + 1):
             await panel.drop()
             await until(lambda count=count: hub.disconnects >= count)
-            await until(lambda: hub.session.connected and hub.session.registered)
+            await until(hub._link_up.is_set)
 
     assert hub.storm
     assert hub.storms == 1
@@ -204,6 +204,7 @@ async def test_press_reconnects_at_once_and_opens(hub, panel, monkeypatch):
     """The backoff says a minute. The press does not wait for it."""
     monkeypatch.setattr("custom_components.comelit_vip.hub.RECONNECT_BACKOFF", (60,))
     hub.reconnect_option = 60.0
+    hub.mode_option = MODE_KIT  # no wake probe, so only the press can bring the link back
     await _supervise(hub)
     await panel.sleep()
     await until(lambda: not hub.session.connected)
@@ -220,6 +221,7 @@ async def test_press_reconnects_at_once_and_opens(hub, panel, monkeypatch):
 async def test_press_retries_until_the_panel_is_back(hub, panel, monkeypatch):
     monkeypatch.setattr("custom_components.comelit_vip.hub.RECONNECT_BACKOFF", (60,))
     monkeypatch.setattr("custom_components.comelit_vip.hub.ON_DEMAND_RETRY_GAP", 0.05)
+    hub.mode_option = MODE_KIT
     await _supervise(hub)
     await panel.sleep()
     await until(lambda: not hub.session.connected)
@@ -334,7 +336,7 @@ async def test_always_on_sensor_reports_the_flag(hass, panel, no_discovery):
         assert state.state == "off"
         assert state.attributes["mode"] == MODE_BUILDING
         assert state.attributes["sleeps_between_calls"] is True
-        assert state.attributes["reconnect_max"] == BUILDING_RECONNECT_MAX
+        assert state.attributes["probing_while_down"] is True
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
@@ -379,6 +381,7 @@ async def test_reconnect_button(hass, entry, panel, monkeypatch):
     monkeypatch.setattr("custom_components.comelit_vip.hub.RECONNECT_BACKOFF", (60,))
     hub = entry.runtime_data
     hub._attempt = 0
+    hub.mode_option = MODE_KIT
     button = _entity(hass, "button", "reconnect")
     await panel.sleep()
     await until(lambda: not hub.session.connected)
@@ -420,7 +423,7 @@ async def test_options_set_mode_and_leave_timing_to_it(hass, entry):
     assert CONF_RECONNECT_MAX not in result["data"]
     hub = entry.runtime_data
     assert hub.mode == MODE_BUILDING
-    assert hub.reconnect_max == BUILDING_RECONNECT_MAX
+    assert hub.probing
 
 
 async def _no_discovery(host: str, **kwargs) -> None:

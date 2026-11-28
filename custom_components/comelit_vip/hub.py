@@ -16,7 +16,6 @@ from homeassistant.helpers.event import async_call_later
 
 from .const import (
     AUTH_FAILURES_BEFORE_REAUTH,
-    BUILDING_RECONNECT_MAX,
     BUS_EVENT,
     CONF_PANEL_CACHE,
     CONNECTION_MAX_AGE,
@@ -29,12 +28,14 @@ from .const import (
     DOMAIN,
     EVENT_CALL_ENDED,
     EVENT_INTERNAL_CALL,
+    EVENT_PANEL_WOKE,
     EVENT_RING,
     EVENT_VIDEO_GRABBED,
     GRAB_INTERVAL,
     GRAB_MAX_SECONDS,
     KEEPALIVE_INTERVAL,
     KIT_KEEPALIVE_INTERVAL,
+    LATE_RING_WINDOW,
     LIVE_VIEW_ARM_WINDOW,
     MANUFACTURER,
     MODE_AUTO,
@@ -44,6 +45,7 @@ from .const import (
     ON_DEMAND_CONNECT,
     ON_DEMAND_CONNECT_BUILDING,
     ON_DEMAND_RETRY_GAP,
+    PROBE_INTERVAL,
     RECONNECT_BACKOFF,
     REGISTRATION_REFRESH,
     STABLE_CONNECTION,
@@ -137,6 +139,16 @@ class ComelitVipHub:
         self.server_info: dict | None = None
         # Keep-awake and recovery. None takes the default of the mode.
         self.keepalive_option: float | None = None
+        self.probe_interval: float = PROBE_INTERVAL
+        # Waking: when the link went down, when the last try began, how the last wake went.
+        self._down_since: float | None = None
+        self._last_try = 0.0
+        self._woke = False
+        self._woke_at = 0.0
+        self.wakes = 0
+        self.last_wake: datetime | None = None
+        self.last_connect_seconds: float | None = None
+        self.last_down_seconds: float | None = None
         self.call_budget: float = DEFAULT_CALL_BUDGET
         self.last_call: VideoCall | None = None
         # Self activation: off unless switched on, and then only armed by an explicit action.
@@ -218,9 +230,17 @@ class ComelitVipHub:
     @property
     def reconnect_max(self) -> float:
         """Return the longest wait between reconnect attempts."""
-        if self.reconnect_option is not None:
-            return self.reconnect_option
-        return BUILDING_RECONNECT_MAX if self.mode == MODE_BUILDING else DEFAULT_RECONNECT_MAX
+        return DEFAULT_RECONNECT_MAX if self.reconnect_option is None else self.reconnect_option
+
+    @property
+    def probing(self) -> bool:
+        """Return whether a down link is tried at a steady pace instead of being backed off from.
+
+        Yes unless the monitor is known to stay on the network (Kit mode).
+        Not during a storm of closes by the panel either: that panel is awake
+        and turning us away, and trying faster only makes it worse.
+        """
+        return self.mode != MODE_KIT and not self.storm
 
     # ------------------------------------------------------------------ lifecycle
     async def async_setup(self, cached: dict | None = None) -> None:
@@ -240,6 +260,7 @@ class ComelitVipHub:
                 raise
             self.config = PanelConfig.from_response(cached)
             self.pm_always_on = find_pm_always_on(cached)
+            self._down_since = asyncio.get_running_loop().time()
             self.connect_failures += 1
             self.last_error = str(err)
             _LOGGER.info("%s does not answer (%s); starting from the stored address books", self.host, err)
@@ -282,17 +303,41 @@ class ComelitVipHub:
             self.relay = None
         await self.session.close()
 
-    async def _connect(self) -> None:
-        """Authenticate, read the configuration, register for calls."""
+    async def _connect(self, timeout: float | None = None) -> None:
+        """Authenticate, register for calls, read the configuration.
+
+        With a configuration from an earlier connection the registration
+        comes first, and the configuration is read again after it: a monitor
+        that just woke is ringing, and the call is delivered to whoever is
+        registered.
+        """
+        loop = asyncio.get_running_loop()
         self.session.on_ring = self._on_ring
         self.session.on_call_end = self._on_call_end
         self.session.on_disconnect = self._on_disconnect
-        await self.session.connect()
+        self._last_try = loop.time()
+        await self.session.connect(timeout)
+        answered = loop.time()
+        # Set before registering: a ring can arrive before this method returns.
+        self._woke = self._down_since is not None and self.mode != MODE_KIT
+        self._woke_at = answered
         discovery = asyncio.create_task(async_discover(self.host)) if self.device is None else None
         try:
             await self.session.authenticate(self.token)
-            self.config = await self.session.get_configuration("all")
+            known = self.config
+            if known is None:
+                self.config = await self.session.get_configuration("all")
+            else:
+                self.session.adopt_configuration(known)
             await self.session.start_ctp()
+            self.last_connect_seconds = round(loop.time() - answered, 3)
+            self._report_wake(loop.time())
+            if known is not None:
+                # A failed read keeps the old books; a lost link shows below.
+                with contextlib.suppress(ViperError):
+                    self.config = await self.session.get_configuration("all")
+            if not (self.session.connected and self.session.registered):
+                raise ViperError("the connection was lost while it was being set up")
         except BaseException:
             if discovery is not None:
                 await end_task(discovery)
@@ -307,7 +352,8 @@ class ComelitVipHub:
         self.pm_always_on = find_pm_always_on(self.config.raw) if self.config else None
         self._remember()
         self.local_ip = self.session.local_address
-        self._connected_at = asyncio.get_running_loop().time()
+        self._connected_at = loop.time()
+        self._down_since = None
         self._auth_failures = 0
         self._replacing = False
         self.connects += 1
@@ -321,6 +367,30 @@ class ComelitVipHub:
             self.device.model if self.device else "unknown model",
             self.config.source if self.config else "?",
         )
+
+    @callback
+    def _report_wake(self, now: float) -> None:
+        """Say that the monitor is back on the network, if it was off it."""
+        if not self._woke or self._down_since is None:
+            return
+        self.wakes += 1
+        self.last_wake = datetime.now(UTC)
+        self.last_down_seconds = round(now - self._down_since, 1)
+        data = {
+            "type": EVENT_PANEL_WOKE,
+            "down_seconds": self.last_down_seconds,
+            "connect_seconds": self.last_connect_seconds,
+            "mode": self.mode,
+            "timestamp": self.last_wake.isoformat(),
+        }
+        _LOGGER.info(
+            "%s is back on the network after %.0f s; registered %.2f s after its port answered",
+            self.host,
+            self.last_down_seconds,
+            self.last_connect_seconds or 0.0,
+        )
+        self._notify("event", data)
+        self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
 
     @callback
     def _remember(self) -> None:
@@ -397,6 +467,8 @@ class ComelitVipHub:
         """
         self._replacing = quiet
         self._link_up.clear()
+        if not quiet and self._down_since is None:
+            self._down_since = asyncio.get_running_loop().time()
         if not quiet:
             self._notify("connection", {"available": False})
         # A connection that dies at once usually means another client holds
@@ -460,7 +532,12 @@ class ComelitVipHub:
         else:
             delay = reconnect_delay(self._attempt, self.reconnect_max, RECONNECT_BACKOFF)
             self._attempt += 1
-            _LOGGER.debug("reconnecting to %s in %ss (attempt %d)", self.host, delay, self._attempt)
+            if self.probing:
+                # Measured from the start of the last try, so that tries against
+                # a host that swallows packets follow each other without a gap.
+                elapsed = asyncio.get_running_loop().time() - self._last_try
+                delay = max(0.0, min(delay, self.probe_interval - elapsed))
+            _LOGGER.debug("reconnecting to %s in %.1fs (attempt %d)", self.host, delay, self._attempt)
         # The session does not own the video call; the relay does.
         if self.relay is not None:
             with contextlib.suppress(Exception):
@@ -475,7 +552,8 @@ class ComelitVipHub:
         if self._stopping:
             return True
         try:
-            await self._connect()
+            # A try on a sleeping monitor ends when the next one is due.
+            await self._connect(self.probe_interval if self.probing and not urgent else None)
         except ViperAuthError as err:
             self.connect_failures += 1
             self.last_error = f"token refused (response code {err.code})"
@@ -612,12 +690,16 @@ class ComelitVipHub:
         entrance = self._is_entrance_call(event)
         if entrance:
             self.last_ring = event.received_at
+        # A call right after the monitor came back was ringing before Home
+        # Assistant was there to hear it.
+        late = self._woke and asyncio.get_running_loop().time() - self._woke_at < LATE_RING_WINDOW
         data = {
             "type": EVENT_RING if entrance else EVENT_INTERNAL_CALL,
             "caller": event.caller,
             "callee": event.callee,
             "origin": event.origin,
             "timestamp": event.received_at.isoformat(),
+            "late": late,
         }
         if event.tag:
             data["kind"] = event.tag.decode("ascii", "replace")

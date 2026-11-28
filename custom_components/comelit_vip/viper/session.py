@@ -308,11 +308,13 @@ class ViperSession:
         """Return whether a call the panel raised is still being followed."""
         return bool(self._call_tasks)
 
-    async def connect(self) -> None:
-        """Open the connection and start the reader."""
+    async def connect(self, timeout: float | None = None) -> None:
+        """Open the connection and start the reader. Nothing is sent yet."""
         await self._teardown(None, notify=False)
         try:
-            self._reader, self._writer = await asyncio.wait_for(asyncio.open_connection(self.host, self.port), REQUEST_TIMEOUT)
+            self._reader, self._writer = await asyncio.wait_for(
+                asyncio.open_connection(self.host, self.port), REQUEST_TIMEOUT if timeout is None else timeout
+            )
         except (OSError, TimeoutError) as exc:
             raise ViperConnectionError(f"cannot connect to {self.host}:{self.port}: {exc}") from exc
         sock = self._writer.get_extra_info("socket")
@@ -847,6 +849,11 @@ class ViperSession:
         self.config = config
         self.source = config.source
         return self.config
+
+    def adopt_configuration(self, config: PanelConfig) -> None:
+        """Take a configuration read earlier, so that registering does not have to wait for a new read."""
+        self.config = config
+        self.source = config.source
 
     async def server_info(self) -> dict:
         """Return model, firmware and capabilities from the INFO channel."""

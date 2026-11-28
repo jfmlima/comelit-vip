@@ -56,8 +56,9 @@ No local one is documented.
 | Comelit cloud push | no | The monitor keeps its own cloud link (`viper-p2p`: MQTT and TURN settings in its configuration) and sends rings to the phones through it. The cloud does not wake the monitor; the bus call does. This integration makes no cloud call. |
 
 So in Building mode Home Assistant is connected only around calls. The
-integration reconnects every 5 seconds there, so that it is back while the
-call still rings.
+integration tries the monitor's port every 3 seconds there, so that it is back
+while the call still rings. Ring events are best effort in this mode. Kit mode
+is the one to use for reliable events.
 
 ## Calls and events
 
@@ -127,7 +128,10 @@ call still rings.
 | Power management flag | `pm-always-on` in `get-configuration` | added | call | Binary sensor "Power management always on". Building or Kit is inferred from it. |
 | Keep-awake | `server-info` after a silence | added | Kit | 30 s in Kit mode. 240 s otherwise, as upstream. It is answered by the monitor itself and starts nothing on the bus. |
 | TCP keep-alive | socket options | added | any | A dead connection is noticed in about a minute. |
-| Fast reconnect | 5, 10, 20, 30 s; 5 s flat in Building mode | added | any | The cap is an option. |
+| Fast reconnect | 5, 10, 20, 30 s | added | Kit | The cap is an option. |
+| Wake probe | a TCP connect every 3 s while the link is down | added | Building, unknown | Sends nothing until the port answers. Then registers first. Never touches the bus. |
+| Late ring | a call within 10 s of a wake carries `late: true` | added | Building, unknown | Whether the panel hands a ring under way to a late registration is not documented. Best effort. |
+| Wake event | `panel_woke` | added | Building, unknown | A touch on the screen causes it too. |
 | Storm of closes by the panel | three within two minutes | added | any | Logged with its likely cause. Told apart from a rejected token. |
 | Connection state, last connected | | added | any | Binary sensor and sensor, diagnostic. Counters in diagnostics. |
 | Start while the monitor is asleep | address books kept in the config entry | added | any | The first setup needs the monitor awake. |

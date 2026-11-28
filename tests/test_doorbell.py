@@ -112,7 +112,7 @@ async def test_ring_after_reconnect(hass, entry, panel):
     await until(lambda: bool(events))
     await hass.async_block_till_done()
 
-    assert [event["type"] for event in events] == ["ring"]
+    assert [event["type"] for event in events if event["type"] != "panel_woke"] == ["ring"]
     assert hass.states.get(doorbell).state != "unavailable"
 
 

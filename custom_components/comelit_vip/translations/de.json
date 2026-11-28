@@ -50,6 +50,9 @@
     "event": {
       "video_grabbed": {
         "name": "Video aufgenommen"
+      },
+      "panel_woke": {
+        "name": "Panel aufgewacht"
       }
     }
   }

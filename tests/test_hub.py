@@ -257,7 +257,7 @@ async def _record(taken: list, target: str) -> bool:
     return True
 
 
-async def _raise_auth() -> None:
+async def _raise_auth(timeout=None) -> None:
     raise ViperAuthError("token rejected")
 
 
