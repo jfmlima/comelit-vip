@@ -5,8 +5,17 @@ the native ViP protocol on your own network, TCP port 64100. No cloud, no
 Comelit account, no polling.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![CI](https://img.shields.io/github/actions/workflow/status/jfmlima/comelit-vip/ci.yml?label=CI)](https://github.com/jfmlima/comelit-vip/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/MaxRink/comelit-vip/ci.yml?label=CI)](https://github.com/MaxRink/comelit-vip/actions/workflows/ci.yml)
 [![HACS: custom](https://img.shields.io/badge/HACS-custom-orange.svg)](https://hacs.xyz)
+
+This is a fork of [jfmlima/comelit-vip](https://github.com/jfmlima/comelit-vip).
+It adds answering, two-way sound, the picture of a ring, door release during a
+ring, a guard for the shared bus, and handling of a monitor that sleeps. The
+domain is still `comelit_vip`, so an existing entry keeps working. See the
+[changelog](CHANGELOG.md), the [feature matrix](docs/feature-matrix.md), the
+guide to [two-way talk](docs/two-way-talk.md) and the
+[live test plan](docs/live-test-plan.md). The additions were tested against a
+fake panel, not yet against a real one.
 
 ## Entities
 
@@ -71,6 +80,12 @@ session saw since Home Assistant started.
 ## Not included
 
 - **The panel's stored video messages.** No known way to read them.
+- **Sound on a live view without a ring.** The sound opens only on a call
+  that was answered.
+- **Calling another flat's monitor.** Not documented anywhere.
+- **Do not disturb, mute, ringtones.** The app protocol does not show them.
+- **Face recognition events.** Documented, not implemented.
+- **Creating app users.** On purpose: it writes to the panel.
 
 ## Hardware
 
@@ -91,6 +106,8 @@ the phone may get no notification and be unable to answer.
 Add a user from the panel's web interface at `http://<panel>:8080/`:
 
 1. Log in with the installer password, `comelit` from the factory.
+   **Change it if it still is `comelit`.** With it, anyone on your network can
+   download every user's token, and a token opens the door.
 2. Open the **Users** page. Slot 1 is usually your phone, marked `Apps` and
    `Activated`. The rest are `Not Activated`. A 6741W has fifteen.
 3. Press the activation code button on an empty slot. A six character code
@@ -119,7 +136,7 @@ command that deletes every registered user.
 ## Install
 
 1. In HACS, add this repository as a custom repository of type **Integration**:
-   `https://github.com/jfmlima/comelit-vip`
+   `https://github.com/MaxRink/comelit-vip`
 2. Install **Comelit ViP Intercom** and restart Home Assistant.
 3. **Settings > Devices & services > Add integration > Comelit ViP Intercom**.
 
@@ -450,6 +467,20 @@ engineering by others:
 - [grdw/viper-client](https://github.com/grdw/viper-client) and [the write-up](https://grdw.nl/2023/01/28/my-intercom-part-1.html) for channel names and UDP discovery
 - [ttmx/comelit-vip](https://github.com/ttmx/comelit-vip) for the CTP transport model and the video call
 - [antoiba86/hass-comelit-intercom-local](https://github.com/antoiba86/hass-comelit-intercom-local) and Michael Nestrud's protocol reference for registration, renewals and ring events
+
+What this fork added, and where each protocol detail comes from and under
+which licence, is in [NOTICE](NOTICE). No GPL code was used.
+
+## Security
+
+- The token travels in clear text on TCP 64100, and whoever has it can open
+  the door. Keep the monitor off guest networks and never forward that port.
+- The token is stored in the config entry and nowhere else. The diagnostics
+  hide it, and hide the monitor's cloud settings.
+- The integration contacts the monitor and nothing else. No cloud, no
+  telemetry.
+- The RTSP relay listens on loopback unless you turn on **Let other devices
+  reach the stream**. It has no password.
 
 ## Licence
 

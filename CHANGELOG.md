@@ -2,7 +2,10 @@
 
 This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
-## Unreleased
+## 0.2.0 - 2026-11-28
+
+Tested against the project's fake panel. Not yet tested against a real one.
+See `docs/live-test-plan.md`.
 
 ### Fixed
 

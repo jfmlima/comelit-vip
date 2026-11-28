@@ -5,13 +5,13 @@ the ViP protocol on TCP 64100, and what this integration does with it.
 
 Comelit publishes no protocol. Every row comes from public reverse engineering.
 The sources are listed in [NOTICE](../NOTICE). Nothing here was tested against a
-real panel by the authors of this fork.
+real panel by the authors of this fork. See [live-test-plan.md](live-test-plan.md).
 
 Status values:
 
 - **upstream**: already in `jfmlima/comelit-vip` at commit `787d1af`.
 - **added**: implemented in this fork and tested against the fake panel.
-- **planned**: on the way in this fork.
+- **not implemented**: documented, left out here. The note says why.
 - **not possible**: the protocol or the hardware does not offer it.
 - **unknown**: no public source documents it.
 

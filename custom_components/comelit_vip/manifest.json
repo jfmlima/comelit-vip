@@ -10,5 +10,5 @@
   "issue_tracker": "https://github.com/MaxRink/comelit-vip/issues",
   "loggers": ["custom_components.comelit_vip"],
   "requirements": [],
-  "version": "0.1.0"
+  "version": "0.2.0"
 }
