@@ -1,4 +1,13 @@
-"""RTSP server that re-serves the panel's video.
+"""RTSP server that re-serves the panel's video and sound.
+
+Three tracks. Track 0 is the H.264 video. Track 1 is the sound of the entrance,
+G.711 A-law. Track 2 is a backchannel for the viewer's microphone, offered
+only to a client that asks for it with the ONVIF header
+``Require: www.onvif.org/ver20/backchannel``, as go2rtc does. The SDP rules
+for the backchannel (a second audio media, marked sendonly, never offered
+unasked) are described in mnestrud/comelit-man docs/PROTOCOL.md section 11.2.
+
+RTSP server that re-serves the panel's video.
 
 Video only exists inside a call, so the first client starts one and the last
 to leave ends it. Payload type, sequence and SSRC are rewritten so a client
@@ -18,7 +27,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 
 from .call import VideoCall
-from .rtp import NAL_PPS, NAL_SPS, RtpPacket
+from .rtp import NAL_PPS, NAL_SPS, RtpPacket, parse_rtp_packet
 from .tasks import end_task
 
 _LOGGER = logging.getLogger(__name__)
@@ -27,6 +36,10 @@ RTSP_VERSION = "RTSP/1.0"
 SERVER_NAME = "comelit-vip"
 PAYLOAD_TYPE = 96
 CLOCK_RATE = 90000
+AUDIO_PAYLOAD_TYPE = 8  # G.711 A-law, a static payload type
+AUDIO_CLOCK_RATE = 8000
+BACKCHANNEL_REQUIRE = "www.onvif.org/ver20/backchannel"
+TRACK_VIDEO, TRACK_AUDIO, TRACK_BACKCHANNEL = 0, 1, 2
 DEFAULT_PATH = "comelit"
 DEFAULT_HOST = "127.0.0.1"
 EXPOSED_HOST = "0.0.0.0"
@@ -42,6 +55,7 @@ MAX_REMOTE_CLIENTS = 4
 MAX_WRITE_BUFFER = 1 << 20
 # Timestamp gap between one call's last packet and the next call's first.
 RESTART_GAP = CLOCK_RATE // 10
+AUDIO_RESTART_GAP = AUDIO_CLOCK_RATE // 10
 
 # The bus is shared with the other flats, and a call holds it. What a viewer
 # may cost: this many restarts of a call that ended, and this many seconds of
@@ -145,6 +159,14 @@ class _Client:
         self.timestamp_offset: int | None = None
         self.last_output = 0
         self.generation = -1
+        # The sound track and the backchannel, if the client set them up.
+        self.audio_channel: int | None = None
+        self.back_channel: int | None = None
+        self.audio_sequence = secrets.randbelow(0x10000)
+        self.audio_ssrc = secrets.randbits(32)
+        self.audio_offset: int | None = None
+        self.audio_last = 0
+        self.audio_generation = -1
 
     @property
     def local(self) -> bool:
@@ -183,6 +205,28 @@ class _Client:
         self.sequence = (self.sequence + 1) & 0xFFFF
         rtp = header + packet.payload
         return b"$" + bytes((self.interleaved[0],)) + struct.pack(">H", len(rtp)) + rtp
+
+    def audio_frame(self, packet: RtpPacket, generation: int) -> bytes:
+        """Rewrite a sound packet for this client, on its own clock across calls."""
+        if self.audio_offset is None:
+            self.audio_generation = generation
+            self.audio_offset = packet.timestamp
+        elif generation != self.audio_generation:
+            self.audio_generation = generation
+            self.audio_offset = (packet.timestamp - self.audio_last - AUDIO_RESTART_GAP) & 0xFFFFFFFF
+        timestamp = (packet.timestamp - self.audio_offset) & 0xFFFFFFFF
+        self.audio_last = timestamp
+        header = struct.pack(
+            ">BBHII",
+            0x80,
+            (0x80 if packet.marker else 0x00) | AUDIO_PAYLOAD_TYPE,
+            self.audio_sequence,
+            timestamp,
+            self.audio_ssrc,
+        )
+        self.audio_sequence = (self.audio_sequence + 1) & 0xFFFF
+        rtp = header + packet.payload
+        return b"$" + bytes((self.audio_channel or 0,)) + struct.pack(">H", len(rtp)) + rtp
 
 
 class _Episode:
@@ -230,6 +274,10 @@ class RtspRelay:
         self._pps: dict[str, bytes] = {}
         self._generation = 0
         self.guard = BusGuard(self.log)
+        # Says whether a call towards a target is free of charge for the bus:
+        # one that joins a ring holds nothing the ring does not hold already.
+        self.guard_exempt: Callable[[str], bool] | None = None
+        self.talk_packets = 0
 
     @property
     def viewers(self) -> int:
@@ -339,7 +387,8 @@ class RtspRelay:
         failed = False
         try:
             while True:
-                refusal = self.guard.refusal(loop.time())
+                exempt = self.guard_exempt is not None and self.guard_exempt(episode.target)
+                refusal = None if exempt else self.guard.refusal(loop.time())
                 if refusal is not None:
                     if not dialled:
                         episode.failure = RelayBusyError(refusal)
@@ -363,7 +412,8 @@ class RtspRelay:
                     else:
                         self.log.warning("could not restart the video call towards %s: %s", episode.target, err)
                     failed = True
-                    self.guard.trip(loop.time(), f"the call towards {episode.target} could not be placed ({err})")
+                    if not exempt:
+                        self.guard.trip(loop.time(), f"the call towards {episode.target} could not be placed ({err})")
                     return
                 finally:
                     dialled = True
@@ -372,18 +422,23 @@ class RtspRelay:
                 episode.frames = 0
                 self._generation += 1
                 started = loop.time()
-                outcome = await self._relay_call(call, episode, self.guard.remaining(started))
+                outcome = await self._relay_call(call, episode, None if exempt else self.guard.remaining(started))
                 ended = loop.time()
                 episode.call = None
                 with contextlib.suppress(Exception):
                     await call.close()
-                self.guard.record(started, ended, good=episode.frames > 0)
+                if not exempt:
+                    self.guard.record(started, ended, good=episode.frames > 0)
                 if outcome == "left" or self.viewers == 0:
                     return
                 failed = True
                 reason = getattr(call, "end_reason", "") or "the call ended"
-                if episode.frames == 0:
-                    self.guard.trip(ended, f"the call towards {episode.target} brought no video ({reason})")
+                # A ring that is still up may be joined again: after an answer
+                # the preview gives way to the call with sound.
+                again = self.guard_exempt is not None and self.guard_exempt(episode.target)
+                if episode.frames == 0 and not again:
+                    if not exempt:
+                        self.guard.trip(ended, f"the call towards {episode.target} brought no video ({reason})")
                     return
                 if outcome == "budget":
                     self.guard.trip(ended, f"{self.guard.budget:.0f} s of call per minute are used up")
@@ -410,7 +465,7 @@ class RtspRelay:
                     if client.playing:
                         self._drop(client)
 
-    async def _relay_call(self, call: VideoCall, episode: _Episode, budget: float) -> str:
+    async def _relay_call(self, call: VideoCall, episode: _Episode, budget: float | None) -> str:
         """Relay one call until it ends, the clients leave, or its time on the bus is used up.
 
         Returns ``"left"``, ``"ended"`` or ``"budget"``.
@@ -434,8 +489,9 @@ class RtspRelay:
         """Move packets to the playing clients until the call ends."""
         try:
             async for packet in call.packets():
-                episode.frames += 1
-                self._remember_parameter_sets(episode.target, packet)
+                if packet.payload_type != AUDIO_PAYLOAD_TYPE:
+                    episode.frames += 1
+                    self._remember_parameter_sets(episode.target, packet)
                 self._fan_out(packet)
         except asyncio.CancelledError:
             raise
@@ -464,7 +520,10 @@ class RtspRelay:
 
                 continue
             try:
-                client.writer.write(client.rtp_frame(packet, self._generation))
+                if packet.payload_type != AUDIO_PAYLOAD_TYPE:
+                    client.writer.write(client.rtp_frame(packet, self._generation))
+                elif client.audio_channel is not None:
+                    client.writer.write(client.audio_frame(packet, self._generation))
             except Exception:
                 dead.append(client)
         for client in dead:
@@ -481,7 +540,15 @@ class RtspRelay:
             self._pps[target] = payload
 
     # ------------------------------------------------------------------ RTSP
-    def _sdp(self, target: str) -> str:
+    def _sdp(self, target: str, backchannel: bool = False, audio: bool | None = None) -> str:
+        """Describe the stream.
+
+        The sound track is offered to a client that asked for the backchannel,
+        and to any client while the call has its sound open. A client that
+        only wants a picture is not offered a track that stays silent: ffmpeg
+        waits five seconds for it, and those are seconds of a call.
+        """
+        audio = backchannel if audio is None else audio or backchannel
         lines = [
             "v=0",
             "o=- 0 0 IN IP4 0.0.0.0",
@@ -496,8 +563,46 @@ class RtspRelay:
         if sps and pps:
             fmtp += f";profile-level-id={sps[1:4].hex()};sprop-parameter-sets={_sdp_escape(sps)},{_sdp_escape(pps)}"
         lines.append(fmtp)
-        lines.append("a=control:trackID=0")
+        lines.append(f"a=control:trackID={TRACK_VIDEO}")
+        # The entrance's sound. No direction attribute: one would be read from
+        # the client's side, and "sendonly" would make this a microphone.
+        if audio:
+            lines += [
+                f"m=audio 0 RTP/AVP {AUDIO_PAYLOAD_TYPE}",
+                f"a=rtpmap:{AUDIO_PAYLOAD_TYPE} PCMA/{AUDIO_CLOCK_RATE}",
+                f"a=control:trackID={TRACK_AUDIO}",
+            ]
+        if backchannel:
+            # Only for a client that asked: unasked, a second audio media with
+            # the same payload type breaks a client's track mapping.
+            lines += [
+                f"m=audio 0 RTP/AVP {AUDIO_PAYLOAD_TYPE}",
+                f"a=rtpmap:{AUDIO_PAYLOAD_TYPE} PCMA/{AUDIO_CLOCK_RATE}",
+                f"a=control:trackID={TRACK_BACKCHANNEL}",
+                "a=sendonly",
+            ]
         return "\r\n".join(lines) + "\r\n"
+
+    def _sound_open(self) -> bool:
+        """Return whether the live call has its sound open."""
+        episode = self._live()
+        return episode is not None and bool(getattr(episode.call, "voice", False))
+
+    def _on_backchannel(self, client: _Client, channel: int, data: bytes) -> None:
+        """Take a microphone packet from a client and hand its sound to the call."""
+        if channel != client.back_channel:
+            return  # RTCP, or a channel that is not a microphone
+        try:
+            packet = parse_rtp_packet(data)
+        except ValueError:
+            return
+        if packet.payload_type != AUDIO_PAYLOAD_TYPE:
+            return
+        episode = self._live()
+        talk = getattr(episode.call, "talk", None) if episode is not None and episode.call is not None else None
+        if talk is not None:
+            self.talk_packets += 1
+            talk(packet.payload)
 
     def _drop(self, client: _Client) -> None:
         self._clients.discard(client)
@@ -524,7 +629,14 @@ class RtspRelay:
         self.log.debug("RTSP client connected: %s", peer)
         try:
             while True:
-                request = await self._read_request(reader)
+                first = await reader.read(1)
+                if first == b"$":
+                    # Interleaved binary from the client: its microphone, or RTCP.
+                    header = await reader.readexactly(3)
+                    data = await reader.readexactly(struct.unpack(">H", header[1:])[0])
+                    self._on_backchannel(client, header[0], data)
+                    continue
+                request = await self._read_request(reader, first)
                 if request is None:
                     break
                 await self._handle_request(client, request, writer)
@@ -549,13 +661,16 @@ class RtspRelay:
         return sum(1 for other in self._clients if not other.local) < MAX_REMOTE_CLIENTS
 
     @staticmethod
-    async def _read_request(reader: asyncio.StreamReader) -> tuple[str, str, dict[str, str]] | None:
+    async def _read_request(reader: asyncio.StreamReader, first: bytes = b"") -> tuple[str, str, dict[str, str]] | None:
         """Read one request.
 
         No deadline on the first line, since a playing client is silent for
         minutes; a deadline on the rest.
         """
-        line = await reader.readline()
+        if first == b"":
+            line = await reader.readline()
+        else:
+            line = first + (b"" if first == b"\n" else await reader.readline())
         if not line:
             return None
         if len(line) > MAX_LINE:
@@ -619,21 +734,28 @@ class RtspRelay:
                 "OK",
                 cseq,
                 {"Content-Type": "application/sdp", "Content-Base": url.rstrip("/") + "/"},
-                self._sdp(target),
+                self._sdp(target, BACKCHANNEL_REQUIRE in headers.get("require", ""), self._sound_open()),
             )
         elif method == "SETUP":
             transport = headers.get("transport", "")
             if "tcp" not in transport.lower():
                 await self._reply(writer, 461, "Unsupported Transport", cseq)
                 return
-            client.interleaved = _interleaved(transport)
+            pair = _interleaved(transport)
+            track = _track_of(url)
+            if track == TRACK_AUDIO:
+                client.audio_channel = pair[0]
+            elif track == TRACK_BACKCHANNEL:
+                client.back_channel = pair[0]
+            else:
+                client.interleaved = pair
             await self._reply(
                 writer,
                 200,
                 "OK",
                 cseq,
                 {
-                    "Transport": f"RTP/AVP/TCP;unicast;interleaved={client.interleaved[0]}-{client.interleaved[1]}",
+                    "Transport": f"RTP/AVP/TCP;unicast;interleaved={pair[0]}-{pair[1]}",
                     "Session": client.session_id,
                 },
             )
@@ -690,6 +812,14 @@ class RtspRelay:
             await self._reply(writer, 503, "Service Unavailable", cseq)
             return False
         return True
+
+
+def _track_of(url: str) -> int:
+    """Return the track a SETUP URL names; the video if it names none."""
+    _, found, number = url.rpartition("trackID=")
+    if found and number[:1] in ("1", "2"):
+        return int(number[:1])
+    return TRACK_VIDEO
 
 
 def _url_path(url: str) -> str:

@@ -70,8 +70,8 @@ is the one to use for reliable events.
 | Call ended | RELEASE `0x000E` with a cause, or a timeout | upstream | any | Event `call_ended`. |
 | Missed call | call ended and Home Assistant did not answer | planned | any | Event `missed_call`. |
 | Answered elsewhere | RELEASE cause 10 | planned | any | Cause 10 is documented for a wired monitor only. |
-| Answer a ring | echo INVITE, CAPABILITIES `0x0003`, answer `0x000C` | added | any | Manual button only. Never automatic. Media of the answered call: planned. |
-| Hang up | RELEASE `0x000E` cause 0 | added | any | Manual button. |
+| Answer a ring | echo INVITE, CAPABILITIES `0x0003`, answer `0x000C` | added | any | Manual button only. Never automatic. |
+| Hang up | RELEASE `0x000E` cause 0 | added | any | Manual button. Also when the last viewer of an answered call leaves. |
 | Decline a ring | RELEASE during an unanswered ring | not possible | | The panel answers "busy" (cause 8). |
 | Call log on the panel | none known | not possible | | The fork will keep its own short log. |
 | Stored video messages | none known | not possible | | No public source reads them. |
@@ -84,14 +84,15 @@ is the one to use for reliable events.
 | Live video, own call ("self activation") | outbound INVITE, media request `0x0011` medium `0x14`, H.264 RTP inside TCP | upstream, now opt-in | Kit | Off by default. Starts only on an explicit action, 30 s limit, yields to a ring. See "Bus use" below. |
 | Video grab on demand | the same call, recorded | added | Kit | Action `grab_video`. At most one per 30 s. Refused during a call. |
 | Still picture | none | added | any | The last snapshot or a placeholder. Never a call. |
-| Video during a ring, before answering | media request on the ring's own call | planned | any | The ring preview. It does not answer. It starts no bus session of its own. |
-| Video of an answered call | same, after the answer | planned | any | |
-| Audio from the entrance | media request medium `0x18`, voice status `0x0070` flag 1, G.711 A-law RTP PT 8 | planned | any | Only after an answer, or on an own call with sound (Kit). |
-| Talk back | RTP PT 8, 160 bytes every 20 ms, in a TCP frame on the panel's media handle | planned | any | ONVIF backchannel on the RTSP relay, as go2rtc uses it. |
-| Voice status padding (MSVF) | body padded to 4 bytes | planned | any | |
-| No empty DATA frame before the voice status (MSVF) | | planned | any | |
+| Video during a ring, before answering | media request on the ring's own call | added | any | The ring preview. It does not answer. It starts no bus session of its own. |
+| Video of an answered call | same, after the answer | added | any | |
+| Audio from the entrance | media request medium `0x18`, voice status `0x0070` flag 1, G.711 A-law RTP PT 8 | added | any | Only after an answer. A 6741W sends none before. |
+| Talk back | RTP PT 8, 160 bytes every 20 ms, in a TCP frame on the panel's media handle | added | any | ONVIF backchannel on the RTSP relay, as go2rtc uses it. Silence while idle. |
+| Sound on a call of our own | the answered-call order at call setup | not implemented | Kit | Documented as working on a 6741W. Left out: it opens the entrance's microphone without a ring. |
+| Voice status padding (MSVF) | body padded to 4 bytes | added | any | A test pins the 16 byte frame. |
+| No empty DATA frame before the voice status (MSVF) | | added | any | The client never sends one. The fake panel refuses the voice status after one. |
 | ACK in the panel's own tag | ACK with the flipped connection id | added | any | Also for the keep-alive probe and for frames of a connection that is gone. |
-| Call lifetime | about 30 s without voice, about 90 s after voice on | planned | any | |
+| Call lifetime | about 30 s without voice, about 90 s after voice on | added | any | The video request repeats every 15 s. Nothing known extends the panel's own limits, and an answered ring cannot be set up again once the panel ended it. |
 | HD video | settings block in the video request | upstream | call | A 6741W sends 320x240 or 640x240 fields. |
 | Several entrances | one relay path per entrance | upstream | call | |
 | CCTV cameras (`rtsp-camera-address-book`) | RTSP URLs in the configuration | unknown | | ViP IP systems only. A Simplebus2 6741W has none. |
@@ -151,4 +152,4 @@ The Simplebus2 riser is shared with the other flats. A call occupies it.
 | Registration for calls (CTPP `0x0040` to the apartment's own address) | no | at connect, then every 15 minutes |
 | Door release `0x002D`, actuator `0x0020` | yes, one short command | only on a button press |
 | Own call to the entrance (self activation) | yes, for as long as it lasts | off by default; explicit start only; 30 s limit; 45 s per minute; ends when a ring comes in |
-| Answering a ring, ring preview | no new session. The ring already holds the bus. | planned |
+| Answering a ring, ring preview | no new session. The ring already holds the bus. | during a ring, when a viewer opens the stream or a button is pressed |

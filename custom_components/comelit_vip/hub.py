@@ -70,6 +70,11 @@ TERMINATE_GRACE = 5.0
 # After a door release inside a ring we answered for it: how long the call is
 # held before the hang-up, as the app does.
 IN_RING_HANGUP_DELAY = 1.5
+# After the last viewer of an answered ring left: how long the relay gets to
+# join again before the call is hung up.
+RING_VIEW_GRACE = 1.0
+# The panel offers its media a moment after the ring starts.
+RING_SNAPSHOT_DELAY = 1.0
 
 
 def default_record_path(hass: HomeAssistant) -> str:
@@ -163,6 +168,8 @@ class ComelitVipHub:
         self.live_seconds = 0.0
         self.live_log: deque[dict] = deque(maxlen=20)
         self._last_grab: float | None = None
+        # Held while a ring is being answered, so that the relay does not join it half answered.
+        self._ring_lock = asyncio.Lock()
         self.grabs = 0
         self.grab_seconds = 0.0
         self._guard_timer: Callable[[], None] | None = None
@@ -282,6 +289,7 @@ class ComelitVipHub:
             else:
                 relay.guard.budget = self.call_budget
                 relay.guard.on_trip = self._on_guard_trip
+                relay.guard_exempt = lambda target: self._ring_for(target) is not None
                 self.relay = relay
         self._supervisor = asyncio.create_task(self._supervise(), name="comelit_vip.link")
 
@@ -713,8 +721,11 @@ class ComelitVipHub:
             # A call came in while we look at the entrance: give way at once.
             self._live["reason"] = "a call came in"
             self.hass.async_create_task(self.relay.end_session(), "comelit_vip.yield")
+        if entrance and self.snapshot_on_ring:
+            # From the ring's own call: no call of ours, and the visitor is still there.
+            self.hass.async_create_task(self._snapshot_during_ring(event), "comelit_vip.ring_snapshot")
         # The panel refuses an outbound call during a ring (RELEASE cause 8).
-        if entrance and (self.snapshot_on_ring or self.record_on_ring):
+        if entrance and self.live_view and (self.snapshot_on_ring or self.record_on_ring):
             self._captures_owed[event.connection] = event.origin
 
     def _is_entrance_call(self, event: RingEvent) -> bool:
@@ -750,6 +761,21 @@ class ComelitVipHub:
             self.hass.async_create_task(self._snapshot_after_ring(target), "comelit_vip.snapshot")
         if self.record_on_ring:
             self.hass.async_create_task(self.async_record_clip(target=target), "comelit_vip.record")
+
+    async def _snapshot_during_ring(self, event: RingEvent) -> None:
+        """Take a still of the visitor from the ring itself. Nobody is waiting, so log rather than raise."""
+        await asyncio.sleep(RING_SNAPSHOT_DELAY)
+        target = event.origin if self.config is None or self.config.is_entrance(event.origin) else self.config.entrance
+        if target is None or self._ring_for(target) is None:
+            return
+        try:
+            await self.async_capture_snapshot(target, by="the snapshot on ring option")
+        except ViperError as err:
+            _LOGGER.info("no picture from the ring at %s: %s", target, err)
+            return
+        # The picture owed after the ring is not needed any more.
+        if not self.record_on_ring:
+            self._captures_owed.pop(event.connection, None)
 
     async def _snapshot_after_ring(self, target: str) -> None:
         """Take the picture owed after a ring; nobody is waiting, so log rather than raise."""
@@ -837,6 +863,10 @@ class ComelitVipHub:
                 "offered_video_handle": call.video_handle,
                 "media_arrived_on": sorted(call.media_handles),
                 "panel_audio_handle": call.tx_handle,
+                "joined_a_ring": call.inbound is not None,
+                "sound_open": call.voice,
+                "talk_back_frames_sent": call.talk_sent,
+                "talk_back_bytes_received": call.talk_received,
                 "released_by_panel": call.released,
                 "release_cause": call.release_cause,
                 "end_reason": call.end_reason or None,
@@ -858,6 +888,18 @@ class ComelitVipHub:
     def _ring(self) -> CtpConnection | None:
         """Return the call the panel raised that is still up, if any."""
         return self.session.inbound_call()
+
+    def _ring_for(self, target: str) -> CtpConnection | None:
+        """Return the ring from the entrance ``target`` that can be joined for its picture and sound, if any."""
+        ring = self._ring()
+        if ring is None or ring.event is None or ring.hung_up or not self._is_entrance_call(ring.event):
+            return None
+        if ring.event.origin == target:
+            return ring
+        # A panel may name the entrance without its mode prefix. With one entrance there is no doubt.
+        if self.config is not None and len(self.config.entrances) == 1 and self.config.entrance == target:
+            return ring
+        return None
 
     async def async_open(self, target: Door | Actuator) -> None:
         """Fire a door release or an actuator, reconnecting first if the link is down.
@@ -915,7 +957,32 @@ class ComelitVipHub:
             raise ViperError("nobody is ringing")
         if not self._is_entrance_call(ring.event):
             raise ViperError("this is not a call from an entrance; there is nobody to talk to")
-        await self.session.answer(ring)
+        async with self._ring_lock:
+            # A viewer may be watching the ring already. Its channels go before
+            # the answer; the relay then joins the answered call, with sound.
+            call = self.last_call
+            if call is not None and call.inbound is ring and not call.voice:
+                await call.close()
+            await self.session.answer(ring)
+
+    @callback
+    def _ring_view_closed(self, ring: CtpConnection) -> None:
+        """Hang up an answered ring when nobody watches or listens any more.
+
+        A call left answered with no one on it would hold the entrance until
+        the panel gives up on it.
+        """
+        if not ring.answered or ring.ended.is_set():
+            return
+
+        async def _hang_up_if_alone() -> None:
+            await asyncio.sleep(RING_VIEW_GRACE)
+            if self.relay is not None and self.relay.serving is not None:
+                return  # the relay joined the call again
+            with contextlib.suppress(ViperError):
+                await self.session.hang_up(ring)
+
+        self.hass.async_create_task(_hang_up_if_alone(), "comelit_vip.ring_view")
 
     async def async_hang_up(self) -> None:
         """Hang up the call Home Assistant answered, or a call of its own."""
@@ -964,8 +1031,21 @@ class ComelitVipHub:
         return target
 
     async def _start_call(self, target: str) -> VideoCall:
-        """Start a call towards one entrance, for the relay, if an explicit action allowed one."""
+        """Give the relay a call towards one entrance.
+
+        A ring from that entrance is joined: its picture before an answer,
+        picture and sound after one. That costs the bus nothing. Without a
+        ring a call of our own is placed, if an explicit action allowed one.
+        """
         loop = asyncio.get_running_loop()
+        async with self._ring_lock:
+            ring = self._ring_for(target)
+            if ring is not None:
+                call = VideoCall(self.session, target, logger=logging.getLogger(f"{__package__}.call"), inbound=ring)
+                self.last_call = call
+                call.on_close = lambda: self._ring_view_closed(ring)
+                await call.open()
+                return call
         if loop.time() > self._armed_until or self._armed_target != target:
             raise RelayClosedError("no live view was started for this entrance; opening the stream does not start one")
         by, self._armed_until = self._armed_by, 0.0
@@ -1058,7 +1138,7 @@ class ComelitVipHub:
         url = self.stream_url("127.0.0.1", target)
         if url is None:
             raise ViperError("the video relay is not running")
-        if busy is None:
+        if busy is None and self._ring_for(target) is None:
             self.arm_live_view(target, by)
         if self.relay is not None:
             try:
@@ -1071,7 +1151,7 @@ class ComelitVipHub:
         """Take a still from an entrance camera and keep it. This places a call."""
         target, url = await self._dial(target, by)
         code, stdout, stderr = await self._run_ffmpeg(
-            ("-rtsp_transport", "tcp", "-i", url, "-frames:v", "1", "-q:v", "3", "-f", "image2", "-"),
+            ("-rtsp_transport", "tcp", "-i", url, "-an", "-frames:v", "1", "-q:v", "3", "-f", "image2", "-"),
             timeout=SNAPSHOT_TIMEOUT,
             capture=True,
         )
@@ -1106,7 +1186,8 @@ class ComelitVipHub:
             _LOGGER.error("cannot create %s: %s", directory, err)
             return None
         code, _stdout, stderr = await self._run_ffmpeg(
-            ("-rtsp_transport", "tcp", "-i", url, "-t", str(duration), "-c", "copy", "-y", str(target)),
+            # The sound of an answered call is G.711, which MP4 does not take.
+            ("-rtsp_transport", "tcp", "-i", url, "-t", str(duration), "-c:v", "copy", "-c:a", "aac", "-y", str(target)),
             timeout=duration + RECORD_GRACE,
             capture=False,
         )
@@ -1152,7 +1233,7 @@ class ComelitVipHub:
         self._last_grab = loop.time()
         target, url = await self._dial(target, by)
         call = self.last_call
-        args = ["-rtsp_transport", "tcp", "-i", url, "-t", str(duration), "-c", "copy"]
+        args = ["-rtsp_transport", "tcp", "-i", url, "-t", str(duration), "-c:v", "copy", "-c:a", "aac"]
         # Fragmented, so a clip cut short still plays.
         args += ["-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-y", str(video)]
         if picture is not None:

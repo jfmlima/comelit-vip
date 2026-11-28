@@ -26,6 +26,21 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
 ### Added
 
+- Picture of a ring before anybody answers. The relay joins the ring's own
+  call. No option, no call of our own, no answer.
+- Sound of the entrance after **Answer**, as a G.711 A-law track on the RTSP
+  relay.
+- Talk-back. The relay takes the viewer's microphone on an ONVIF backchannel,
+  as go2rtc sends it, and plays it at the entrance in 20 ms frames over TCP.
+  Silence is sent while nobody talks.
+- The voice status `0x0070` is sent padded, and no empty data frame is ever
+  sent before it: a 6741W needs both.
+- Answering while watching keeps the viewer: the preview gives way to the
+  call with sound.
+- The last viewer leaving an answered call hangs it up.
+- The still on a ring is taken from the ring itself.
+- `docs/two-way-talk.md`: go2rtc, WebRTC, the microphone, a dashboard.
+
 - Wake probe. While the link is down and the monitor is not in Kit mode, its
   port is tried every 3 s (option) instead of backing off. A try sends
   nothing. Not during a storm of closes by the panel.
@@ -97,6 +112,8 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 - German texts for the new entities and for the "panel asleep" error.
 
 ### Changed
+
+- Clips are written with AAC sound, because MP4 does not take G.711.
 
 - The camera stream no longer starts a call by itself. Press **Start live
   view** first. The options for a still or a clip after a ring now also need

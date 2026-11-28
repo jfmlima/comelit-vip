@@ -16,7 +16,7 @@ Comelit account, no polling.
 | `button.*_answer` | Answers the ring from an entrance. |
 | `button.*_hang_up` | Hangs up the call Home Assistant answered or placed. |
 | `event.*_doorbell` | `ring` when somebody is at an entrance panel, `internal_call` for a call raised anywhere else, `call_ended` when either finishes. Also on the bus as `comelit_vip_event`. |
-| `camera.*_entrance` | One per entrance panel. Shows the last still, or a grey placeholder. Its stream works after **Start live view**. |
+| `camera.*_entrance` | One per entrance panel. Shows the last still, or a grey placeholder. Its stream works during a ring, and after **Start live view**. |
 | `button.*_start_live_view` | One per entrance panel. Allows one call to the entrance for the next 20 seconds. Needs the option. |
 | `button.*_update_snapshot` | One per entrance panel. Takes a fresh still. This places a call. Needs the option. |
 | `button.*_grab_video` | Records a 10 second clip and a still. This places a call. Needs the option. |
@@ -44,8 +44,6 @@ entrance call also carries the panel's name in `entrance`.
 
 ## Not included
 
-- **Audio.** The protocol carries G.711 in both directions; none of it is
-  implemented.
 - **The panel's stored video messages.** No known way to read them.
 
 ## Hardware
@@ -247,6 +245,23 @@ There are two kinds of call:
 - **A ring.** Somebody rang. The bus is in use anyway.
 - **A call of Home Assistant's own** to the entrance, when nobody rang. Comelit
   calls it self activation. It works in Kit mode only.
+
+### Picture and sound of a ring
+
+While a visitor rings, the camera stream works without any option and without
+a button. The relay joins the ring's own call. The bus is in use anyway.
+
+- Before an answer: video only. Watching does not answer. The wall monitor
+  and the phones keep ringing.
+- After **Answer**: video, the sound of the entrance, and talk-back. See
+  [docs/two-way-talk.md](docs/two-way-talk.md) for go2rtc, WebRTC and the
+  microphone.
+- When the last viewer of an answered call leaves, the call is hung up.
+- **Take a picture when somebody rings** takes its still from the ring itself.
+
+The sound is G.711 A-law. The relay offers it as a second RTSP track to a
+client that asks for the ONVIF backchannel, as go2rtc does, and to any client
+while a call has its sound open. A third track takes the viewer's microphone.
 
 ### Kit mode, bus-friendly
 

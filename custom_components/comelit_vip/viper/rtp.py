@@ -52,3 +52,18 @@ def parse_rtp_packet(raw: bytes) -> RtpPacket:
         ssrc=struct.unpack_from(">I", raw, 8)[0],
         payload=raw[offset:end],
     )
+
+
+def build_rtp_packet(
+    *, payload_type: int, sequence: int, timestamp: int, ssrc: int, payload: bytes, marker: bool = False
+) -> bytes:
+    """Build an RTP v2 packet with no CSRC list and no extension."""
+    header = struct.pack(
+        ">BBHII",
+        0x80,
+        (0x80 if marker else 0x00) | (payload_type & 0x7F),
+        sequence & 0xFFFF,
+        timestamp & 0xFFFFFFFF,
+        ssrc & 0xFFFFFFFF,
+    )
+    return header + payload
