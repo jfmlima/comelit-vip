@@ -787,6 +787,8 @@ class ComelitVipHub:
 
     def _calls_in_progress(self) -> bool:
         """Return whether anything would notice the connection going away."""
+        if any(not task.done() for task in self._opening.values()):
+            return True  # a door press is on its way
         return self.session.calls_active or (self.relay is not None and self.relay.viewers > 0)
 
     async def _drop_connection(self) -> None:

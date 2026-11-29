@@ -74,6 +74,8 @@ speaker service. Not yet tested against a real panel. See
 
 ### Fixed
 
+- The planned connection recycle no longer starts while a door press is on
+  its way.
 - A stream stopped in the moment its call ended could leave the call half
   closed, with its timers still running.
 

@@ -167,13 +167,15 @@ async def test_press_during_the_planned_recycle_goes_through(hub, panel):
     """Every 50 minutes the connection is replaced for a fresh lease. That is a reconnect, not a disconnect."""
     hub._connected_at -= CONNECTION_MAX_AGE + 1
     hub._changed.set()
-    await until(lambda: hub.planned_recycles == 1)
+    await until(lambda: (hub.planned_recycles == 1 and not hub._link_up.is_set()) or hub.connects == 2)
 
     await hub.async_open(DOOR)
 
     assert panel.opened == [(ENTRANCE, 1)]
     assert hub.disconnects == 0
-    assert hub.connects == 2
+    # The press may go out as soon as the new connection is registered, before it has re-read the configuration.
+    await until(lambda: hub.connects == 2)
+    assert panel.connections == 2
 
 
 async def test_presses_are_in_the_diagnostics(hass, hub, panel, monkeypatch):
