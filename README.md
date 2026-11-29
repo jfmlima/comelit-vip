@@ -41,6 +41,7 @@ fake panel, not yet against a real one.
 | `binary_sensor.*_power_management_always_on` | The monitor's `pm-always-on` flag. Off means it sleeps between calls. Diagnostic. |
 | `sensor.*_last_connected` | When the link last came up. Diagnostic. |
 | `button.*_reconnect` | Reconnects now. Diagnostic. |
+| `select.*_log_level`, `switch.*_protocol_trace`, `button.*_capture_debug_bundle` | See [Debugging](#debugging). |
 | `binary_sensor.*_bus_guard` | On while calls to the entrance are refused to spare the shared bus. Diagnostic. |
 
 It can also record a clip on each ring. The panel's own stored recordings
@@ -605,6 +606,60 @@ The relay has no password, and a `DESCRIBE` starts a call, so any device that
 can reach the port can keep the panel in a call for as long as it stays
 connected. That does not block the doorbell, but it does block any other
 client's calls and the ring captures above.
+
+## Debugging
+
+Everything needed to find out what happened is switched from the UI. No YAML.
+
+### Which toggle for which symptom
+
+| Symptom | Do this | Look at |
+|---|---|---|
+| It reconnected, and you want to know why | nothing: the default level already logs it | log lines of `custom_components.comelit_vip.link`: `connected: <cause>`, `connection ... lost (...)`, `recycling: ...`. The same in the diagnostics under `history.link_events`. |
+| A door press was slow or needed repeating | nothing | `history.door_presses` in the diagnostics: path and the ms of each step. For more, **Log level** debug with the part `door`. |
+| A ring did not show, or showed late | **Log level** debug, parts `call` and `link` | `ring from ...`, `call from ... ended: cause ...` |
+| No picture, no sound | **Log level** debug, parts `media` and `rtsp`; then **Protocol trace** | `media on handle ...`, and the frames in the trace |
+| The stream answers 503 | nothing | `binary_sensor.*_bus_guard` and the log of `bus_guard` |
+| The responder did something odd | **Log level** debug, part `satellite` | turns and decisions; never the words |
+| Anything on the wire | **Protocol trace**, repeat the problem, **Capture debug bundle** | the zip |
+
+### The controls
+
+- `select.*_log_level`: warning, info or debug. Info is the default: at info
+  every change of state and every reconnect is logged with its cause. The
+  option **Parts the log level applies to** narrows it; the other parts stay
+  at info. The choice is an option and survives a restart.
+- `switch.*_protocol_trace`: records every protocol frame, in hex, into
+  memory: the last 2000. It does not write into the Home Assistant log. It
+  switches itself off after 30 minutes (option). With the option **Protocol
+  trace also to a file** it also writes `comelit_vip/trace-<time>.log` in the
+  configuration folder, at most three files of 10 MB.
+- `button.*_capture_debug_bundle`: writes one zip into `debug/` in the clip
+  folder: `diagnostics.json`, `history.json` (link events with causes, door
+  presses with timings, calls, calls of our own, bus guard, ring timings,
+  satellite turns as lengths), and `trace.log`.
+
+### The loggers
+
+All under `custom_components.comelit_vip`: `link`, `call`, `door`, `media`,
+`rtsp`, `bus_guard`, `satellite` (the responder too), `speaker_id`, and
+`viper.wire` for the trace.
+
+### What never appears
+
+In logs, in the trace and in a bundle:
+
+- the user token and the installer password;
+- the monitor's cloud settings (`viper-p2p`); a message that carries
+  credentials is logged by name and length only;
+- sound and video: a media frame is its length, payload type and sequence
+  number;
+- what a visitor or the responder said: a turn is logged as its length.
+  Transcripts exist only as the files you opted into;
+- in a bundle also MAC addresses and anything shaped like a token.
+
+Look through a bundle before you share it all the same. It does contain your
+panel's ViP addresses and the names of your doors.
 
 ## Layout
 

@@ -34,6 +34,9 @@
       },
       "hang_up": {
         "default": "mdi:phone-hangup"
+      },
+      "debug_bundle": {
+        "default": "mdi:folder-zip"
       }
     },
     "sensor": {
@@ -64,6 +67,14 @@
         "state": {
           "on": "mdi:account-voice"
         }
+      },
+      "protocol_trace": {
+        "default": "mdi:record-rec"
+      }
+    },
+    "select": {
+      "log_level": {
+        "default": "mdi:math-log"
       }
     }
   },

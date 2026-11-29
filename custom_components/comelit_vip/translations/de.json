@@ -40,6 +40,9 @@
       },
       "hang_up": {
         "name": "Auflegen"
+      },
+      "debug_bundle": {
+        "name": "Debug-Paket erstellen"
       }
     },
     "sensor": {
@@ -94,6 +97,14 @@
     "switch": {
       "responder_mode": {
         "name": "Anrufbeantworter"
+      },
+      "protocol_trace": {
+        "name": "Protokoll-Trace"
+      }
+    },
+    "select": {
+      "log_level": {
+        "name": "Log-Level"
       }
     }
   }

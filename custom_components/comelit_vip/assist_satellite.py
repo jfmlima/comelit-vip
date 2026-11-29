@@ -36,7 +36,7 @@ from .entity import ComelitVipEntity
 from .hub import ComelitVipHub
 from .viper.session import ViperError
 
-_LOGGER = logging.getLogger(__name__)
+_LOGGER = logging.getLogger(f"{__package__}.satellite")
 
 # No sound from the entrance for this long ends a turn of listening.
 AUDIO_TIMEOUT = 5.0

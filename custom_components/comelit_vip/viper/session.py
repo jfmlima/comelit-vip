@@ -61,6 +61,7 @@ from .frames import (
 )
 from .models import PanelConfig, RingEvent
 from .tasks import end_task
+from .wire import describe_frame
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -244,6 +245,8 @@ class ViperSession:
         self.host = host
         self.port = port
         self.log = logger or _LOGGER
+        self.call_log = self.log  # what a call does
+        self.wire = logging.getLogger(f"{__name__}.wire")  # every frame, for the protocol trace
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._reader_task: asyncio.Task | None = None
@@ -379,9 +382,11 @@ class ViperSession:
             except Exception:
                 self.log.exception("disconnect callback failed")
 
-    async def _send_frame(self, handle: int, payload: bytes) -> None:
+    async def _send_frame(self, handle: int, payload: bytes, *, media: bool = False) -> None:
         if self._writer is None or self._writer.is_closing():
             raise ViperConnectionError("not connected")
+        if self.wire.isEnabledFor(logging.DEBUG):
+            self.wire.debug("tx %s", describe_frame(handle, payload, media=media))
         data = encode_frame(handle, payload)
         async with self._write_lock:
             try:
@@ -438,6 +443,14 @@ class ViperSession:
 
     # ------------------------------------------------------------------ dispatch
     async def _dispatch(self, frame: Frame) -> None:
+        if self.wire.isEnabledFor(logging.DEBUG):
+            media = frame.handle in self._binary_handlers or frame.handle in self._muted
+            media = media or (
+                self._media_sink is not None
+                and frame.handle not in (MGMT_HANDLE, self._ctpp_handle)
+                and frame.payload[:1] != b"{"
+            )
+            self.wire.debug("rx %s", describe_frame(frame.handle, frame.payload, media=media))
         if frame.handle == MGMT_HANDLE:
             magic, handle, name = parse_mgmt(frame.payload)
             if magic == OPENACK_MAGIC:
@@ -606,7 +619,7 @@ class ViperSession:
         conn.call_id = event.call_id
         conn.event = event
         self._connections[packet.connection] = conn
-        self.log.info("incoming call raised by %s, carried from %s", event.origin or "?", packet.source)
+        self.call_log.info("incoming call raised by %s, carried from %s", event.origin or "?", packet.source)
         # Report the ring before the acknowledgement, which can fail.
         self._report_ring(event)
         try:
@@ -717,7 +730,7 @@ class ViperSession:
         await conn.send(ANSWER, FLAG_DATA)
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(conn.confirmed.wait(), ANSWER_CONFIRM_TIMEOUT)
-        self.log.info("answered the call from %s", conn.event.origin if conn.event else conn.destination)
+        self.call_log.info("answered the call from %s", conn.event.origin if conn.event else conn.destination)
 
     async def hang_up(self, conn: CtpConnection) -> None:
         """End a call we answered.
@@ -732,7 +745,7 @@ class ViperSession:
         conn.hung_up = True
         conn.deadline = asyncio.get_running_loop().time() + HANGUP_TIMEOUT
         await conn.send(struct.pack(">HB", OP_RELEASE, CAUSE_NORMAL), FLAG_DATA_FIN)
-        self.log.info("hung up the call from %s", conn.event.origin if conn.event else conn.destination)
+        self.call_log.info("hung up the call from %s", conn.event.origin if conn.event else conn.destination)
 
     async def open_door_in_call(self, conn: CtpConnection, target: str, relay: int = 1) -> None:
         """Release ``relay`` on ``target`` from inside a call we answered.
@@ -752,7 +765,7 @@ class ViperSession:
 
     async def send_media(self, handle: int, payload: bytes) -> None:
         """Send one media frame on a channel handle."""
-        await self._send_frame(handle, payload)
+        await self._send_frame(handle, payload, media=True)
 
     # ------------------------------------------------------------------ channels
     async def open_channel(self, name: str, registration: bytes = b"") -> int:

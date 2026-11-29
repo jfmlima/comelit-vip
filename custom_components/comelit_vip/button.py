@@ -28,7 +28,12 @@ async def async_setup_entry(
     config = hub.config
     if config is None:
         return
-    entities: list[ButtonEntity] = [ComelitVipReconnectButton(hub), ComelitVipAnswerButton(hub), ComelitVipHangUpButton(hub)]
+    entities: list[ButtonEntity] = [
+        ComelitVipBundleButton(hub, entry),
+        ComelitVipReconnectButton(hub),
+        ComelitVipAnswerButton(hub),
+        ComelitVipHangUpButton(hub),
+    ]
     entities += [ComelitVipOpenButton(hub, door) for door in config.doors]
     entities += [ComelitVipOpenButton(hub, actuator) for actuator in config.actuators]
     if hub.relay is not None:
@@ -242,3 +247,36 @@ class ComelitVipQuickReplyButton(ComelitVipEntity, ButtonEntity):
             await self.hub.async_quick_reply(self._number, by=by)
         except ViperError as err:
             raise HomeAssistantError(f"nothing was said: {err}") from err
+
+
+class ComelitVipBundleButton(ComelitVipEntity, ButtonEntity):
+    """Writes the diagnostics, the protocol trace and the recent history into one zip, with secrets removed."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "debug_bundle"
+
+    def __init__(self, hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
+        """Initialize the entity."""
+        super().__init__(hub, "debug_bundle")
+        self._entry = entry
+
+    @property
+    def available(self) -> bool:
+        """Return True: a bundle is wanted most when the link is down."""
+        return True
+
+    async def async_press(self) -> None:
+        """Press the button."""
+        from .diagnostics import async_get_config_entry_diagnostics
+
+        try:
+            path = await self.hub.async_debug_bundle(await async_get_config_entry_diagnostics(self.hass, self._entry))
+        except (ViperError, OSError) as err:
+            raise HomeAssistantError(f"no debug bundle: {err}") from err
+        self._attr_extra_state_attributes = {"last_bundle": path}
+        persistent_notification.async_create(
+            self.hass,
+            f"Written to `{path}`. Tokens, passwords, cloud settings and MAC addresses are removed. Look through it before you share it.",
+            title="Comelit intercom: debug bundle",
+            notification_id=f"{self.unique_id}_bundle",
+        )

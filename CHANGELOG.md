@@ -6,6 +6,18 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
 ### Added
 
+- A logger per part of the integration (`link`, `call`, `door`, `media`,
+  `rtsp`, `bus_guard`, `satellite`, `speaker_id`, `viper.wire`). At info, the
+  default, every change of state and every reconnect is logged with its
+  cause.
+- Select **Log level**, switch **Protocol trace** (into memory, optionally a
+  rotating file, off by itself after 30 minutes) and button **Capture debug
+  bundle**. No YAML needed.
+- Tokens, passwords, cloud settings, media content and spoken words are kept
+  out of logs, trace and bundle.
+- Diagnostics: the last 50 link events with causes, and the satellite's turn
+  metadata.
+
 - Responder mode. A switch, off by default, that lets the Assist satellite
   answer a ring for a conversation. While the satellite converses, door and
   actuator commands are refused unless a person pressed the button in Home

@@ -8,7 +8,7 @@ import logging
 import secrets
 from collections import deque
 from collections.abc import Callable, Coroutine, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import async_call_later
 
+from . import debug
 from .const import (
     AUTH_FAILURES_BEFORE_REAUTH,
     BUS_EVENT,
@@ -86,6 +87,8 @@ from .viper.session import CtpConnection, ViperAuthError, ViperError, ViperPeerC
 from .viper.tasks import end_task
 
 _LOGGER = logging.getLogger(__name__)
+_LINK, _CALL, _DOOR, _MEDIA = (debug.logger(name) for name in ("link", "call", "door", "media"))
+_SATELLITE, _SPEAKER = debug.logger("satellite"), debug.logger("speaker_id")
 
 # The first key frame arrives two to three seconds after the stream opens.
 SNAPSHOT_TIMEOUT = 45.0
@@ -147,7 +150,9 @@ class ComelitVipHub:
         self.rtsp_port = rtsp_port
         self.rtsp_host = rtsp_host
         self.expose_stream = expose_stream
-        self.session = ViperSession(host, port, logger=logging.getLogger(f"{__package__}.viper"))
+        self.session = ViperSession(host, port, logger=_LINK)
+        self.session.call_log = _CALL
+        self.session.wire = debug.logger("viper.wire")
         self.relay: RtspRelay | None = None
         self.config: PanelConfig | None = None
         self.device: DeviceInfo | None = None
@@ -210,6 +215,13 @@ class ComelitVipHub:
         # Door presses: the ones in flight by target, and how the last ones went.
         self._opening: dict[str, asyncio.Task] = {}
         self._tasks: set[asyncio.Task] = set()
+        self.link_log: deque[dict] = deque(maxlen=50)
+        self._connect_cause = "the integration was set up"
+        self.trace = debug.Trace()
+        self.trace_until: datetime | None = None
+        self.trace_minutes = 30
+        self.trace_to_file = False
+        self._trace_timer: Callable[[], None] | None = None
         self.press_log: deque[dict] = deque(maxlen=20)
         # On a ring from an entrance, reply to it at once (without answering),
         # so that a later press only has to answer and release.
@@ -274,6 +286,11 @@ class ComelitVipHub:
         being replaced on purpose counts as up until the replacement fails.
         """
         return (self.session.connected and self.session.registered) or self._replacing
+
+    def _link_event(self, what: str, cause: str, level: int = logging.INFO) -> None:
+        """Log one change of the link with its cause, and keep it for the diagnostics."""
+        self.link_log.append({"at": datetime.now(UTC).isoformat(), "event": what, "cause": cause})
+        _LINK.log(level, "%s: %s", what, cause)
 
     def _spawn(self, coro: Coroutine, name: str) -> asyncio.Task:
         """Start a task this hub owns. It is cancelled when the hub shuts down, and nothing waits for it."""
@@ -349,23 +366,24 @@ class ComelitVipHub:
             self._down_since = asyncio.get_running_loop().time()
             self.connect_failures += 1
             self.last_error = str(err)
-            _LOGGER.info("%s does not answer (%s); starting from the stored address books", self.host, err)
+            _LINK.info("%s does not answer (%s); starting from the stored address books", self.host, err)
         entrances = [address for _name, address in self.config.entrances] if self.config is not None else []
         if not entrances:
-            _LOGGER.info("no entrance panel in the configuration, so there is no video to relay")
+            _LINK.info("no entrance panel in the configuration, so there is no video to relay")
         else:
             relay = RtspRelay(
                 self._start_call,
                 targets=entrances,
                 host=EXPOSED_HOST if self.expose_stream else DEFAULT_HOST,
                 port=self.rtsp_port,
-                logger=logging.getLogger(f"{__package__}.rtsp"),
+                logger=debug.logger("rtsp"),
             )
             try:
                 await relay.start()
             except OSError as err:
-                _LOGGER.error("no video: the RTSP relay could not listen on port %s (%s)", self.rtsp_port, err)
+                _LINK.error("no video: the RTSP relay could not listen on port %s (%s)", self.rtsp_port, err)
             else:
+                relay.guard.log = debug.logger("bus_guard")
                 relay.guard.budget = self.call_budget
                 relay.guard.on_trip = self._on_guard_trip
                 relay.guard_exempt = lambda target: self._ring_for(target) is not None
@@ -378,6 +396,10 @@ class ComelitVipHub:
         if self._guard_timer is not None:
             self._guard_timer()
             self._guard_timer = None
+        if self._trace_timer is not None:
+            self._trace_timer()
+            self._trace_timer = None
+        self.trace.stop()
         if self._live_timer is not None:
             self._live_timer.cancel()
             self._live_timer = None
@@ -450,7 +472,12 @@ class ComelitVipHub:
         self.last_error = None
         self._link_up.set()
         self._notify("connection", {"available": self.available})
-        _LOGGER.info(
+        self._link_event(
+            "connected",
+            f"{self._connect_cause}; registered {self.last_connect_seconds} s after the port answered; mode {self.mode}",
+        )
+        self._connect_cause = "the connection was lost"
+        _LINK.debug(
             "connected to %s (%s) as %s",
             self.host,
             self.device.model if self.device else "unknown model",
@@ -472,7 +499,7 @@ class ComelitVipHub:
             "mode": self.mode,
             "timestamp": self.last_wake.isoformat(),
         }
-        _LOGGER.info(
+        _LINK.info(
             "%s is back on the network after %.0f s; registered %.2f s after its port answered",
             self.host,
             self.last_down_seconds,
@@ -516,7 +543,15 @@ class ComelitVipHub:
         self.last_command_before_drop = self.session.last_command_report()
         # In Building mode the monitor leaves the network after every call.
         level = logging.INFO if self.mode == MODE_BUILDING else logging.WARNING
-        _LOGGER.log(
+        self._connect_cause = f"the connection was lost ({self.last_disconnect_reason}: {error})"
+        self.link_log.append(
+            {
+                "at": datetime.now(UTC).isoformat(),
+                "event": "disconnected",
+                "cause": f"{self.last_disconnect_reason}: {error}; last command: {self.last_command_before_drop}",
+            }
+        )
+        _LINK.log(
             level,
             "connection to %s lost (%s): %s. Last command sent: %s. Call in progress: %s",
             self.host,
@@ -537,7 +572,7 @@ class ComelitVipHub:
             return
         self.storm = True
         self.storms += 1
-        _LOGGER.warning(
+        _LINK.warning(
             "%s closed the connection %d times within %.0f s. The token was accepted each time, so this is not "
             "an authentication failure. The usual cause is a second client on the same app user: the panel keeps "
             "one connection per user. Give Home Assistant a user slot of its own. A monitor with a weak Wi-Fi "
@@ -569,7 +604,7 @@ class ComelitVipHub:
                 self._peer_closes.clear()
                 self.storm = False
             else:
-                _LOGGER.debug("connection lasted only %.1fs; keeping the longer backoff", lifetime)
+                _LINK.debug("connection lasted only %.1fs; keeping the longer backoff", lifetime)
         self._connected_at = None
         self._immediate = immediate
         self._changed.set()
@@ -593,7 +628,7 @@ class ComelitVipHub:
                 elif not await self._raise_link():
                     return
             except Exception:
-                _LOGGER.exception("the link supervisor failed a pass")
+                _LINK.exception("the link supervisor failed a pass")
 
     async def _wait_for_change(self, timeout: float) -> None:
         """Sleep until the link changes or the timeout runs out."""
@@ -626,7 +661,7 @@ class ComelitVipHub:
                 # a host that swallows packets follow each other without a gap.
                 elapsed = asyncio.get_running_loop().time() - self._last_try
                 delay = max(0.0, min(delay, self.probe_interval - elapsed))
-            _LOGGER.debug("reconnecting to %s in %.1fs (attempt %d)", self.host, delay, self._attempt)
+            _LINK.debug("reconnecting to %s in %.1fs (attempt %d)", self.host, delay, self._attempt)
         # The session does not own the video call; the relay does.
         if self.relay is not None:
             with contextlib.suppress(Exception):
@@ -651,7 +686,7 @@ class ComelitVipHub:
             # against a bad token, is not known. Setup still reauths at once.
             self._auth_failures += 1
             if self._auth_failures < AUTH_FAILURES_BEFORE_REAUTH:
-                _LOGGER.warning(
+                _LINK.warning(
                     "%s refused the token (response code %s), %d of %d before a new one is asked for",
                     self.host,
                     err.code,
@@ -659,7 +694,7 @@ class ComelitVipHub:
                     AUTH_FAILURES_BEFORE_REAUTH,
                 )
                 return True
-            _LOGGER.error(
+            _LINK.error(
                 "token rejected by %s %d times (response code %s); asking for a new one",
                 self.host,
                 self._auth_failures,
@@ -673,11 +708,11 @@ class ComelitVipHub:
             self.connect_failures += 1
             self.last_error = str(err)
             self._report_down()
-            _LOGGER.debug("reconnect attempt %d failed: %s", self._attempt, err)
+            _LINK.debug("reconnect attempt %d failed: %s", self._attempt, err)
             return True
         if not self.available:
             # The socket died during the handshake.
-            _LOGGER.warning("the connection to %s did not survive being set up", self.host)
+            _LINK.warning("the connection to %s did not survive being set up", self.host)
             await self.session.close()
             self._connected_at = None
             self._link_up.clear()
@@ -699,7 +734,7 @@ class ComelitVipHub:
         """Renew the lease when it is old. Returns whether the link survived."""
         age = self.session.registration_age
         if age is None:
-            _LOGGER.warning("connected to %s but not registered; reconnecting", self.host)
+            _LINK.warning("connected to %s but not registered; reconnecting", self.host)
             await self._drop_connection()
             return False
         if age < REGISTRATION_REFRESH:
@@ -707,10 +742,10 @@ class ComelitVipHub:
         try:
             await self.session.refresh_registration()
         except (ViperError, OSError) as err:
-            _LOGGER.warning("could not renew the registration with %s (%s); reconnecting", self.host, err)
+            _LINK.warning("could not renew the registration with %s (%s); reconnecting", self.host, err)
             await self._drop_connection()
             return False
-        _LOGGER.debug("renewed the registration with %s after %.0fs", self.host, age)
+        _LINK.debug("renewed the registration with %s after %.0fs", self.host, age)
         return True
 
     async def _probe_if_quiet(self, now: float) -> bool:
@@ -725,7 +760,7 @@ class ComelitVipHub:
         try:
             await self.session.server_info()
         except (ViperError, OSError) as err:
-            _LOGGER.warning("%s stopped answering (%s); reconnecting", self.host, err)
+            _LINK.warning("%s stopped answering (%s); reconnecting", self.host, err)
             await self._drop_connection()
             return False
         return True
@@ -739,10 +774,13 @@ class ComelitVipHub:
         if self._connected_at is None or now - self._connected_at < CONNECTION_MAX_AGE:
             return
         if self._calls_in_progress():
-            _LOGGER.debug("connection to %s is due for recycling but a call is up", self.host)
+            _LINK.debug("connection to %s is due for recycling but a call is up", self.host)
             return
-        _LOGGER.info("taking a fresh registration lease from %s", self.host)
         self.planned_recycles += 1
+        self._connect_cause = "planned: a fresh registration lease, taken every 50 minutes"
+        self._link_event(
+            "recycling", f"the connection is {now - self._connected_at:.0f} s old; taking a fresh registration lease"
+        )
         await self.session.close()
         self._lower_link(immediate=True, quiet=True)
 
@@ -772,7 +810,7 @@ class ComelitVipHub:
             try:
                 listener(kind, data)
             except Exception:
-                _LOGGER.exception("listener failed for %s", kind)
+                _LINK.exception("listener failed for %s", kind)
 
     @callback
     def _on_ring(self, event: RingEvent) -> None:
@@ -805,6 +843,14 @@ class ComelitVipHub:
             data["entrance"] = self.config.entrance_name(event.origin)
         if event.body:
             data["detail"] = event.body.hex()
+        _CALL.info(
+            "%s from %s, kind %s, ring id %s%s",
+            data["type"],
+            event.origin or "?",
+            data.get("kind"),
+            self.ring_id if entrance else "-",
+            ", late: the monitor had just come back" if late else "",
+        )
         self._calls[event.connection] = {
             "type": data["type"],
             "origin": event.origin,
@@ -843,7 +889,7 @@ class ComelitVipHub:
             return False
         if event.tag == TAG_ENTRANCE:
             return True
-        _LOGGER.debug("call with an unknown kind tag %r; falling back to the address book", event.tag)
+        _CALL.debug("call with an unknown kind tag %r; falling back to the address book", event.tag)
         return self.config is not None and self.config.is_entrance(event.origin)
 
     @callback
@@ -879,6 +925,9 @@ class ComelitVipHub:
                     "cause": cause,
                 }
             )
+        _CALL.info(
+            "call from %s ended: cause %s, answered here %s, after %s s", event.origin or "?", cause, answered, duration
+        )
         data = {"type": EVENT_CALL_ENDED, **base, "answered": answered, "duration": duration}
         self._notify("event", data)
         self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
@@ -922,7 +971,7 @@ class ComelitVipHub:
         url = self.stream_url("127.0.0.1", target)
         directory = Path(self.record_path)
         if url is None or not await self.hass.async_add_executor_job(self.hass.config.is_allowed_path, str(directory)):
-            _LOGGER.info("no preview of the ring: %s is not a media folder or an allowed path", directory)
+            _MEDIA.info("no preview of the ring: %s is not a media folder or an allowed path", directory)
             return
         stamp = event.received_at.strftime("%Y%m%d-%H%M%S")
         picture = directory / f"ring-{stamp}.jpg"
@@ -931,7 +980,7 @@ class ComelitVipHub:
             await self.hass.async_add_executor_job(_prepare_folder, directory)
             await self.relay.prepare(target)
         except Exception as err:
-            _LOGGER.info("no preview of the ring at %s: %s", target, err)
+            _MEDIA.info("no preview of the ring at %s: %s", target, err)
             return
         args = ["-rtsp_transport", "tcp", "-i", url, "-an"]
         args += ["-map", "0:v", "-frames:v", "1", "-q:v", "3", "-update", "1", "-y", str(picture)]
@@ -989,7 +1038,7 @@ class ComelitVipHub:
                     }
                 )
             elif not still:
-                _LOGGER.info("no picture from the ring at %s: %s", target, stderr.decode(errors="replace").strip()[:300])
+                _MEDIA.info("no picture from the ring at %s: %s", target, stderr.decode(errors="replace").strip()[:300])
         finally:
             if not ffmpeg.done():
                 await end_task(ffmpeg)
@@ -1005,7 +1054,7 @@ class ComelitVipHub:
         try:
             await self.async_capture_snapshot(target)
         except ViperError as err:
-            _LOGGER.error("could not take a picture of %s after the ring: %s", target, err)
+            _MEDIA.error("could not take a picture of %s after the ring: %s", target, err)
 
     # ------------------------------------------------------------------ actions
     async def _ensure_link(self) -> None:
@@ -1024,7 +1073,8 @@ class ComelitVipHub:
             raise ViperError("not connected to the intercom")
         building = self.mode == MODE_BUILDING
         window = ON_DEMAND_CONNECT_BUILDING if building else ON_DEMAND_CONNECT
-        _LOGGER.info("the link to %s is down; reconnecting now for a command", self.host)
+        self._connect_cause = "a button press needed the link"
+        self._link_event("reconnecting now", "a command needs the link, which is down")
         self._urgent_until = asyncio.get_running_loop().time() + window
         self._urgent_tried = False
         self._urgent.set()
@@ -1058,6 +1108,70 @@ class ComelitVipHub:
     def _on_guard_clear(self, _now: datetime) -> None:
         self._guard_timer = None
         self._notify("guard", {})
+
+    async def async_set_trace(self, on: bool) -> None:
+        """Switch the protocol trace on or off. On, it switches itself off after ``trace_minutes``."""
+        if self._trace_timer is not None:
+            self._trace_timer()
+            self._trace_timer = None
+        if not on:
+            self.trace.stop()
+            self.trace_until = None
+            self._notify("trace", {})
+            return
+        path = None
+        if self.trace_to_file:
+            path = Path(self.hass.config.path(DOMAIN)) / f"trace-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}.log"
+        await self.hass.async_add_executor_job(self.trace.start, path)
+        self.trace_until = datetime.now(UTC) + timedelta(minutes=self.trace_minutes)
+        self._trace_timer = async_call_later(self.hass, self.trace_minutes * 60, self._trace_expired)
+        _LINK.info("protocol trace on for %d minutes%s", self.trace_minutes, f", also to {path}" if path else "")
+        self._notify("trace", {})
+
+    @callback
+    def _trace_expired(self, _now: datetime | None) -> None:
+        if self._trace_timer is not None:
+            self._trace_timer()
+            self._trace_timer = None
+        self.trace.stop()
+        self.trace_until = None
+        _LINK.info("protocol trace off: its time is up")
+        self._notify("trace", {})
+
+    def history(self) -> dict:
+        """Return what happened lately, for the diagnostics and the debug bundle. No words of any conversation."""
+        return {
+            "link_events": list(self.link_log),
+            "door_presses": list(self.press_log),
+            "calls": list(self.call_log),
+            "calls_of_our_own": self.live_report(),
+            "bus_guard": self.guard_report(),
+            "last_ring_timing": dict(self.ring_timing),
+            "satellite": {
+                "responder_mode": self.responder_mode,
+                "conversation_active": self.conversation_active,
+                "last_conversation_turns": [
+                    {"at": turn["at"], "who": turn["who"], "characters": len(turn["text"])}
+                    for turn in (self.satellite.turns if self.satellite is not None else [])
+                ],
+                "last_said": {key: value for key, value in self.last_said.items() if key != "text"},
+                "visitor": dict(self.visitor),
+            },
+        }
+
+    async def async_debug_bundle(self, diagnostics: dict) -> str:
+        """Write the diagnostics, the trace and the recent history into one zip, scrubbed. Returns its path."""
+        parts = {
+            "diagnostics.json": diagnostics,
+            "history.json": self.history(),
+            "trace.log": "\n".join(self.trace.lines) or "the protocol trace was not on",
+        }
+        folder = Path(self.record_path) / "debug"
+        if not await self.hass.async_add_executor_job(self.hass.config.is_allowed_path, str(folder)):
+            raise ViperError(f"{folder} is not in a media folder or in allowlist_external_dirs")
+        path = await self.hass.async_add_executor_job(debug.write_bundle, folder, parts, [self.token])
+        _LINK.info("debug bundle written to %s", path)
+        return path
 
     def guard_report(self) -> dict:
         """Return what the bus guard has seen, for the diagnostics and its sensor."""
@@ -1127,6 +1241,7 @@ class ComelitVipHub:
         if call is None or call["answered"]:
             return
         call["answered"] = True
+        _CALL.info("ring from %s answered by Home Assistant", call["origin"])
         data = {
             "type": EVENT_ANSWERED,
             "origin": call["origin"],
@@ -1220,7 +1335,7 @@ class ComelitVipHub:
             data = {"type": EVENT_DOOR_RELEASED, **{k: v for k, v in record.items() if k != "at"}, "timestamp": record["at"]}
             self._notify("event", data)
             self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
-            _LOGGER.info(
+            _DOOR.info(
                 "%s: %s after %d ms, path %s, steps %s",
                 target.name,
                 "sent" if record["ok"] else f"failed ({record['error']})",
@@ -1270,7 +1385,7 @@ class ComelitVipHub:
         """Answer the ring if nobody here has, release the door inside it, and hang up later if we answered for this."""
         for_this = not ring.answered
         if for_this:
-            _LOGGER.info("answering the ring from %s to release %s inside the call", ring.event.origin, door.name)
+            _DOOR.info("answering the ring from %s to release %s inside the call", ring.event.origin, door.name)
             await self.session.answer(ring)
             mark("answered")
         if ring.ended.is_set():
@@ -1325,7 +1440,7 @@ class ComelitVipHub:
             await asyncio.sleep(0.05)
         if ring.ended.is_set() or call.conn is None:
             return
-        _LOGGER.info("no sound on the channels of the preview; joining the call again on fresh ones")
+        _CALL.info("no sound on the channels of the preview; joining the call again on fresh ones")
         await call.close()
 
     @callback
@@ -1403,7 +1518,7 @@ class ComelitVipHub:
                 call = await self._voice_call(ring)
                 call.say(alaw)
                 seconds = len(alaw) / 8000
-                _LOGGER.info("saying %.1f s at %s, started by %s", seconds, target, by)
+                _SATELLITE.info("saying %.1f s at %s, started by %s", seconds, target, by)
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(ring.ended.wait(), seconds + 0.3)
                 said = seconds - call.speech_left
@@ -1470,7 +1585,7 @@ class ComelitVipHub:
                     _write_transcript, folder, {**record, "turns": turns}, text, self.transcript_days
                 )
             except OSError as err:
-                _LOGGER.error("could not write the transcript: %s", err)
+                _SATELLITE.error("could not write the transcript: %s", err)
             else:
                 event.update({"stored": True, "json": paths[0], "text_file": paths[1], "transcript": text})
         self._fire(event)
@@ -1494,7 +1609,7 @@ class ComelitVipHub:
         try:
             match = await self.speaker_id.identify(pcm_to_wav(pcm16k))
         except ViperError as err:
-            _LOGGER.info("no speaker identification: %s", err)
+            _SPEAKER.info("no speaker identification: %s", err)
             return
         self.visitor["speaker"] = match[0] if match else "unknown"
         self.visitor["speaker_confidence"] = round(match[1], 2) if match else None
@@ -1537,7 +1652,7 @@ class ComelitVipHub:
         if len(pcm) < 32000 * 2:
             raise ViperError("at least two seconds of speech are needed")
         await self.speaker_id.enroll(name, pcm_to_wav(pcm))
-        _LOGGER.info("enrolled a voice sample for %s (%.1f s)", name, len(pcm) / 32000)
+        _SPEAKER.info("enrolled a voice sample for %s (%.1f s)", name, len(pcm) / 32000)
         return {"name": name, "seconds": round(len(pcm) / 32000, 1)}
 
     async def async_delete_voices(self, name: str | None = None) -> None:
@@ -1664,7 +1779,7 @@ class ComelitVipHub:
         async with self._ring_lock:
             ring = self._ring_for(target)
             if ring is not None:
-                call = VideoCall(self.session, target, logger=logging.getLogger(f"{__package__}.call"), inbound=ring)
+                call = VideoCall(self.session, target, logger=_MEDIA, inbound=ring)
                 call.on_audio = self._on_call_audio
                 self.last_call = call
                 call.on_close = lambda: self._ring_view_closed(ring)
@@ -1675,11 +1790,11 @@ class ComelitVipHub:
         by, self._armed_until = self._armed_by, 0.0
         if self.session.calls_active:
             raise RelayClosedError("a call is in progress")
-        call = VideoCall(self.session, target, logger=logging.getLogger(f"{__package__}.call"))
+        call = VideoCall(self.session, target, logger=_MEDIA)
         self.last_call = call
         call.on_close = self._live_ended
         self._live = {"target": target, "by": by, "started": loop.time(), "at": datetime.now(UTC), "reason": ""}
-        _LOGGER.info("calling the entrance %s, started by %s, for at most %.0f s", target, by, self.live_view_seconds)
+        _MEDIA.info("calling the entrance %s, started by %s, for at most %.0f s", target, by, self.live_view_seconds)
         try:
             await call.open()
         except BaseException:
@@ -1721,7 +1836,7 @@ class ComelitVipHub:
                 "video_frames": call.frames if call is not None else 0,
             }
         )
-        _LOGGER.info("the call to %s started by %s ended after %.1f s: %s", live["target"], live["by"], seconds, reason)
+        _MEDIA.info("the call to %s started by %s ended after %.1f s: %s", live["target"], live["by"], seconds, reason)
 
     def live_report(self) -> dict:
         """Return what calls of our own have cost the bus, for the diagnostics."""
@@ -1780,7 +1895,7 @@ class ComelitVipHub:
             capture=True,
         )
         if code != 0 or not stdout:
-            _LOGGER.error("could not take a snapshot: %s", stderr.decode(errors="replace").strip())
+            _MEDIA.error("could not take a snapshot: %s", stderr.decode(errors="replace").strip())
             raise ViperError("ffmpeg could not read a frame from the relay; see the log")
         self.snapshots[target] = stdout
         self.snapshots_at[target] = datetime.now(UTC)
@@ -1791,13 +1906,13 @@ class ComelitVipHub:
         try:
             target, url = await self._dial(target, "the record on ring option")
         except ViperError as err:
-            _LOGGER.error("could not record a clip: %s", err)
+            _MEDIA.error("could not record a clip: %s", err)
             return None
         duration = seconds or self.record_seconds
         directory = Path(self.record_path)
         # is_allowed_path does blocking I/O.
         if not await self.hass.async_add_executor_job(self.hass.config.is_allowed_path, str(directory)):
-            _LOGGER.error(
+            _MEDIA.error(
                 "refusing to write clips to %s: add it to allowlist_external_dirs or use a media directory", directory
             )
             return None
@@ -1807,7 +1922,7 @@ class ComelitVipHub:
         try:
             await self.hass.async_add_executor_job(lambda: directory.mkdir(parents=True, exist_ok=True))
         except OSError as err:
-            _LOGGER.error("cannot create %s: %s", directory, err)
+            _MEDIA.error("cannot create %s: %s", directory, err)
             return None
         code, _stdout, stderr = await self._run_ffmpeg(
             # The sound of an answered call is G.711, which MP4 does not take.
@@ -1816,9 +1931,9 @@ class ComelitVipHub:
             capture=False,
         )
         if code != 0:
-            _LOGGER.error("recording failed: %s", stderr.decode(errors="replace").strip())
+            _MEDIA.error("recording failed: %s", stderr.decode(errors="replace").strip())
             return None
-        _LOGGER.info("saved ring clip %s", target)
+        _MEDIA.info("saved ring clip %s", target)
         self._notify("recording", {"path": str(target)})
         return str(target)
 
@@ -1876,7 +1991,7 @@ class ComelitVipHub:
         ended_by = self.live_log[-1]["ended_by"] if self.live_log else ""
         aborted = "" if ended_by == "the viewer left" else ended_by
         if code != 0 and not aborted:
-            _LOGGER.debug("ffmpeg ended with %s: %s", code, stderr.decode(errors="replace").strip())
+            _MEDIA.debug("ffmpeg ended with %s: %s", code, stderr.decode(errors="replace").strip())
         size = await self.hass.async_add_executor_job(lambda: video.stat().st_size if video.exists() else 0)
         if size == 0:
             reason = aborted or stderr.decode(errors="replace").strip() or "no video arrived"
@@ -1920,14 +2035,14 @@ class ComelitVipHub:
                 stderr=asyncio.subprocess.PIPE,
             )
         except (OSError, FileNotFoundError) as err:
-            _LOGGER.error("cannot run %s: %s", binary, err)
+            _MEDIA.error("cannot run %s: %s", binary, err)
             return 1, b"", str(err).encode()
         self._processes.add(process)
         try:
             async with asyncio.timeout(timeout):
                 stdout, stderr = await process.communicate(stdin)
         except TimeoutError:
-            _LOGGER.error("%s took longer than %.0fs; stopping it", binary, timeout)
+            _MEDIA.error("%s took longer than %.0fs; stopping it", binary, timeout)
             await _end(process)
             return 1, b"", b"timed out"
         except asyncio.CancelledError:
@@ -1944,7 +2059,7 @@ class ComelitVipHub:
 
             return get_ffmpeg_manager(self.hass).binary
         except ImportError, KeyError, ValueError:
-            _LOGGER.debug("the ffmpeg integration is not set up; falling back to ffmpeg on the path")
+            _MEDIA.debug("the ffmpeg integration is not set up; falling back to ffmpeg on the path")
             return "ffmpeg"
 
     async def _stop_processes(self) -> None:

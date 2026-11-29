@@ -45,6 +45,11 @@ DEFAULT_CONVERSATION_SECONDS: Final = 60
 MAX_CONVERSATION_SECONDS: Final = 85  # the panel ends a call about 90 s after the sound opened
 # Responder: the satellite talks with a visitor by itself. Off unless the switch is on.
 # Transcripts and speaker identification are opt-in each, and off by default.
+CONF_LOG_LEVEL: Final = "log_level"
+CONF_LOG_SUBSYSTEMS: Final = "log_subsystems"
+CONF_TRACE_MINUTES: Final = "trace_minutes"
+CONF_TRACE_FILE: Final = "trace_file"
+DEFAULT_TRACE_MINUTES: Final = 30
 CONF_TRANSCRIPTS: Final = "transcripts"
 CONF_TRANSCRIPT_DAYS: Final = "transcript_days"
 DEFAULT_TRANSCRIPT_DAYS: Final = 30

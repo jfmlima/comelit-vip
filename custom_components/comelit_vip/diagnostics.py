@@ -47,6 +47,13 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Comelit
         },
         "server_info": async_redact_data(hub.server_info or {}, REDACT),
         "call_state": hub.call_state,
+        "history": hub.history(),
+        "logging": {
+            "level": entry.options.get("log_level", "info"),
+            "subsystems": entry.options.get("log_subsystems", []),
+            "protocol_trace_until": hub.trace_until.isoformat() if hub.trace_until else None,
+            "protocol_trace_lines": len(hub.trace.lines),
+        },
         "door_presses": list(hub.press_log),
         # ms from the ring; answer_to_audio_ms from the answer.
         "last_ring_timing": dict(hub.ring_timing),

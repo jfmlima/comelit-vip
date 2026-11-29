@@ -180,7 +180,7 @@ async def test_presses_are_in_the_diagnostics(hass, hub, panel, monkeypatch):
     from types import SimpleNamespace
 
     await hub.async_open(DOOR)
-    entry = SimpleNamespace(runtime_data=hub)
+    entry = SimpleNamespace(runtime_data=hub, options={})
 
     report = await async_get_config_entry_diagnostics(hass, entry)
 

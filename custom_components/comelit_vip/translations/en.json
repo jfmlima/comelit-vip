@@ -68,7 +68,10 @@
           "conversation_seconds": "Longest conversation of the satellite in seconds",
           "transcripts": "Keep transcripts of the satellite's conversations",
           "transcript_days": "Days to keep transcripts",
-          "speaker_id_url": "Speaker identification service (experimental, local only)"
+          "speaker_id_url": "Speaker identification service (experimental, local only)",
+          "log_subsystems": "Parts the log level applies to (none: all)",
+          "trace_minutes": "Protocol trace switches itself off after",
+          "trace_file": "Protocol trace also to a file"
         },
         "data_description": {
           "expose_stream": "Off, only Home Assistant can open the stream. On, any device on the network can, and each open stream holds a call on the panel, during which the wall monitor cannot be used.",
@@ -87,7 +90,10 @@
           "conversation_seconds": "A conversation between the Assist satellite and a visitor ends after this time.",
           "transcripts": "Off: nothing a visitor said is written down. On: each conversation of the Assist satellite is saved as text in the clip folder under transcripts. Calls you take yourself are never transcribed. A visitor's words are personal data; at a shared entrance you are responsible for telling people.",
           "transcript_days": "Older transcripts are deleted.",
-          "speaker_id_url": "Empty: off. The address of a service on your own network that compares a visitor's voice with enrolled ones. Voice prints are biometric data. Enroll only people who agreed."
+          "speaker_id_url": "Empty: off. The address of a service on your own network that compares a visitor's voice with enrolled ones. Voice prints are biometric data. Enroll only people who agreed.",
+          "log_subsystems": "The select Log level sets the level of these parts. The others stay at info.",
+          "trace_minutes": "Minutes.",
+          "trace_file": "Under comelit_vip in the configuration folder, at most three files of 10 MB."
         }
       }
     },
@@ -157,6 +163,9 @@
       },
       "hang_up": {
         "name": "Hang up"
+      },
+      "debug_bundle": {
+        "name": "Capture debug bundle"
       }
     },
     "binary_sensor": {
@@ -198,6 +207,19 @@
     "switch": {
       "responder_mode": {
         "name": "Responder mode"
+      },
+      "protocol_trace": {
+        "name": "Protocol trace"
+      }
+    },
+    "select": {
+      "log_level": {
+        "name": "Log level",
+        "state": {
+          "warning": "Warning",
+          "info": "Info",
+          "debug": "Debug"
+        }
       }
     }
   },

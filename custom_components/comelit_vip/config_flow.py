@@ -31,6 +31,8 @@ from .const import (
     CONF_KEEPALIVE_INTERVAL,
     CONF_LIVE_VIEW,
     CONF_LIVE_VIEW_SECONDS,
+    CONF_LOG_LEVEL,
+    CONF_LOG_SUBSYSTEMS,
     CONF_MONITOR_MODE,
     CONF_PREVIEW_CLIP_SECONDS,
     CONF_PREVIEW_ON_RING,
@@ -47,6 +49,8 @@ from .const import (
     CONF_SPEAKER_ID_URL,
     CONF_TALK_GAIN,
     CONF_TOKEN,
+    CONF_TRACE_FILE,
+    CONF_TRACE_MINUTES,
     CONF_TRANSCRIPT_DAYS,
     CONF_TRANSCRIPTS,
     CONF_USER_SLOT,
@@ -60,6 +64,7 @@ from .const import (
     DEFAULT_RECORD_SECONDS,
     DEFAULT_RTSP_PORT,
     DEFAULT_TALK_GAIN,
+    DEFAULT_TRACE_MINUTES,
     DEFAULT_TRANSCRIPT_DAYS,
     DEFAULT_WEB_PASSWORD,
     DEFAULT_WEB_PORT,
@@ -81,6 +86,7 @@ from .const import (
     MODE_KIT,
     PROBE_INTERVAL,
 )
+from .debug import DEFAULT_LEVEL, SUBSYSTEMS
 from .hub import default_record_path
 from .speaker_id import require_local
 from .viper import PanelUser, PanelWebClient, ViperSession, async_discover
@@ -263,6 +269,9 @@ class ComelitVipOptionsFlow(OptionsFlow):
             user_input[CONF_PROBE_INTERVAL] = int(user_input[CONF_PROBE_INTERVAL])
             user_input[CONF_CALL_BUDGET] = int(user_input[CONF_CALL_BUDGET])
             user_input[CONF_TALK_GAIN] = int(user_input[CONF_TALK_GAIN])
+            user_input[CONF_TRACE_MINUTES] = int(user_input[CONF_TRACE_MINUTES])
+            # The level has a select entity of its own; keep what it set.
+            user_input[CONF_LOG_LEVEL] = self.config_entry.options.get(CONF_LOG_LEVEL, DEFAULT_LEVEL)
             user_input[CONF_TRANSCRIPT_DAYS] = int(user_input[CONF_TRANSCRIPT_DAYS])
             if url := (user_input.get(CONF_SPEAKER_ID_URL) or "").strip():
                 try:
@@ -313,6 +322,19 @@ class ComelitVipOptionsFlow(OptionsFlow):
                         min=10, max=MAX_CONVERSATION_SECONDS, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="s"
                     )
                 ),
+                vol.Optional(CONF_LOG_SUBSYSTEMS, default=list(options.get(CONF_LOG_SUBSYSTEMS, []))): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[name for name in SUBSYSTEMS if name != "viper.wire"],
+                        multiple=True,
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(
+                    CONF_TRACE_MINUTES, default=options.get(CONF_TRACE_MINUTES, DEFAULT_TRACE_MINUTES)
+                ): NumberSelector(
+                    NumberSelectorConfig(min=1, max=240, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="min")
+                ),
+                vol.Optional(CONF_TRACE_FILE, default=options.get(CONF_TRACE_FILE, False)): BooleanSelector(),
                 vol.Optional(CONF_TRANSCRIPTS, default=options.get(CONF_TRANSCRIPTS, False)): BooleanSelector(),
                 vol.Optional(
                     CONF_TRANSCRIPT_DAYS, default=options.get(CONF_TRANSCRIPT_DAYS, DEFAULT_TRANSCRIPT_DAYS)

@@ -16,6 +16,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from . import debug
 from .const import (
     CONF_CALL_BUDGET,
     CONF_CONVERSATION_SECONDS,
@@ -23,6 +24,8 @@ from .const import (
     CONF_KEEPALIVE_INTERVAL,
     CONF_LIVE_VIEW,
     CONF_LIVE_VIEW_SECONDS,
+    CONF_LOG_LEVEL,
+    CONF_LOG_SUBSYSTEMS,
     CONF_MONITOR_MODE,
     CONF_PANEL_CACHE,
     CONF_PREVIEW_CLIP_SECONDS,
@@ -40,6 +43,8 @@ from .const import (
     CONF_SPEAKER_ID_URL,
     CONF_TALK_GAIN,
     CONF_TOKEN,
+    CONF_TRACE_FILE,
+    CONF_TRACE_MINUTES,
     CONF_TRANSCRIPT_DAYS,
     CONF_TRANSCRIPTS,
     CONF_WEB_PORT,
@@ -52,6 +57,7 @@ from .const import (
     DEFAULT_RECORD_SECONDS,
     DEFAULT_RTSP_PORT,
     DEFAULT_TALK_GAIN,
+    DEFAULT_TRACE_MINUTES,
     DEFAULT_TRANSCRIPT_DAYS,
     DEFAULT_WEB_PORT,
     DOMAIN,
@@ -208,6 +214,9 @@ def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
     hub.reconnect_option = float(reconnect) if reconnect else None
     hub.probe_interval = float(entry.options.get(CONF_PROBE_INTERVAL, PROBE_INTERVAL))
     hub.quick_replies = quick_replies(entry)
+    debug.set_levels(entry.options.get(CONF_LOG_LEVEL, debug.DEFAULT_LEVEL), entry.options.get(CONF_LOG_SUBSYSTEMS, ()))
+    hub.trace_minutes = int(entry.options.get(CONF_TRACE_MINUTES, DEFAULT_TRACE_MINUTES))
+    hub.trace_to_file = entry.options.get(CONF_TRACE_FILE, False)
     hub.transcripts = entry.options.get(CONF_TRANSCRIPTS, False)
     hub.transcript_days = int(entry.options.get(CONF_TRANSCRIPT_DAYS, DEFAULT_TRANSCRIPT_DAYS))
     url = (entry.options.get(CONF_SPEAKER_ID_URL) or "").strip()
