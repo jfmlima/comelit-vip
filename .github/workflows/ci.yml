@@ -57,6 +57,18 @@ jobs:
               importlib.import_module(module.name)
           PY
 
+  docs:
+    # Every Mermaid diagram of the architecture document has to render.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: echo '{"args":["--no-sandbox"]}' > "$RUNNER_TEMP/puppeteer.json"
+      - run: >
+          npx --yes @mermaid-js/mermaid-cli@11.4.0
+          --puppeteerConfigFile "$RUNNER_TEMP/puppeteer.json"
+          --input docs/architecture.md
+          --output "$RUNNER_TEMP/architecture.md"
+
   hassfest:
     runs-on: ubuntu-latest
     steps:

@@ -1,0 +1,180 @@
+blueprint:
+  name: Comelit intercom, ring notification
+  description: >-
+    Sends one notification per ring and updates it in place: first text, then
+    the picture of the visitor, then a short clip. Its buttons answer the
+    ring, open the door, or say a quick reply. Every button works once, and
+    only for the ring it was shown for. Nothing here opens a door by itself.
+  domain: automation
+  source_url: https://github.com/MaxRink/comelit-vip/blob/main/blueprints/automation/comelit_vip/ring_notification.yaml
+  input:
+    notify_devices:
+      name: Phones
+      description: Devices with the Home Assistant app. Empty means every device of the mobile app integration.
+      default: []
+      selector:
+        device:
+          multiple: true
+          filter:
+            - integration: mobile_app
+    view_url:
+      name: Intercom view
+      description: The dashboard path that opens when the notification is tapped. See docs/intercom-view.yaml.
+      default: /lovelace/intercom
+      selector:
+        text:
+    camera:
+      name: Entrance camera
+      description: Optional. Its still is shown on iOS until the picture of the ring is there.
+      default: ""
+      selector:
+        text:
+    show_picture:
+      name: Show the picture of the ring
+      default: true
+      selector:
+        boolean:
+    show_clip:
+      name: Show the clip of the ring
+      default: true
+      selector:
+        boolean:
+    door_button:
+      name: Offer the button that opens the door
+      description: The button asks the phone to be unlocked first.
+      default: true
+      selector:
+        boolean:
+    quick_replies:
+      name: Quick replies to offer
+      description: >-
+        Titles of the buttons, in the order of the quick replies in the
+        integration's options. Android shows three buttons in all.
+      default:
+        - Ich komme gleich.
+      selector:
+        text:
+          multiple: true
+    answer_opens_view:
+      name: The answer button also opens the intercom view
+      description: Try it on your phone. Some versions of the app open the view and do not report the tap.
+      default: false
+      selector:
+        boolean:
+    min_seconds:
+      name: Seconds between two notifications
+      description: A ring that follows another sooner than this is not announced again.
+      default: 10
+      selector:
+        number:
+          min: 0
+          max: 300
+          unit_of_measurement: s
+
+mode: queued
+max: 10
+
+triggers:
+  - trigger: event
+    event_type: comelit_vip_event
+    event_data:
+      type: ring
+    id: ring
+  - trigger: event
+    event_type: comelit_vip_event
+    event_data:
+      type: ring_preview
+    id: preview
+  - trigger: event
+    event_type: comelit_vip_event
+    event_data:
+      type: call_ended
+    id: ended
+  - trigger: event
+    event_type: mobile_app_notification_action
+    id: tap
+
+variables:
+  notify_devices: !input notify_devices
+  view_url: !input view_url
+  camera: !input camera
+  show_picture: !input show_picture
+  show_clip: !input show_clip
+  door_button: !input door_button
+  quick_replies: !input quick_replies
+  answer_opens_view: !input answer_opens_view
+  min_seconds: !input min_seconds
+  event: "{{ trigger.event.data }}"
+  ring_id: "{{ event.ring_id | default('') }}"
+  gap: "{{ event.seconds_since_last_ring | default(none) }}"
+  too_soon: "{{ gap is not none and gap | int(0) < min_seconds | int(0) }}"
+  targets: >-
+    {{ notify_devices if notify_devices else
+       (integration_entities('mobile_app') | map('device_id') | reject('none') | unique | list) }}
+  tap: "{{ (event.action | default('')).split('|') }}"
+  actions_for_ring: >-
+    {% set ns = namespace(items=[]) %}
+    {% set answer = {'action': 'CVIP|' ~ ring_id ~ '|answer', 'title': 'Annehmen'} %}
+    {% if answer_opens_view %}{% set answer = dict(answer, uri=view_url) %}{% endif %}
+    {% set ns.items = ns.items + [answer] %}
+    {% if door_button %}
+      {% set ns.items = ns.items + [{'action': 'CVIP|' ~ ring_id ~ '|open_door', 'title': 'Tür öffnen',
+          'authenticationRequired': true, 'destructive': true}] %}
+    {% endif %}
+    {% for title in quick_replies %}
+      {% set ns.items = ns.items + [{'action': 'CVIP|' ~ ring_id ~ '|quick_reply|' ~ loop.index, 'title': title}] %}
+    {% endfor %}
+    {{ ns.items + [{'action': 'URI', 'title': 'Live', 'uri': view_url}] }}
+  stage: >-
+    {{ 'ring' if trigger.id == 'ring' else event.stage | default('') if trigger.id == 'preview' else trigger.id }}
+  message: >-
+    {% if trigger.id == 'ended' %}
+      {{ 'Beendet.' if event.answered else 'Niemand hat geöffnet.' }}
+    {% else %}
+      Es klingelt an der Tür.
+    {% endif %}
+  payload: >-
+    {% set d = {'tag': 'comelit-ring', 'channel': 'Doorbell', 'importance': 'high', 'ttl': 0, 'priority': 'high',
+                'clickAction': view_url, 'url': view_url} %}
+    {% if trigger.id != 'ended' %}
+      {% set d = dict(d, actions=actions_for_ring, push={'interruption-level': 'time-sensitive'}) %}
+    {% endif %}
+    {% if stage == 'ring' and camera %}{% set d = dict(d, entity_id=camera) %}{% endif %}
+    {% if show_picture and event.snapshot_url %}
+      {% set d = dict(d, image=event.snapshot_url, attachment={'url': event.snapshot_url, 'content-type': 'jpeg'}) %}
+    {% endif %}
+    {% if show_clip and stage == 'clip' and event.video_url %}
+      {% set d = dict(d, video=event.video_url, attachment={'url': event.video_url, 'content-type': 'mpeg4'}) %}
+    {% endif %}
+    {{ d }}
+
+actions:
+  - choose:
+      # A tap on a button. The integration does it once, for that ring only,
+      # and refuses the door while a responder talks with the visitor.
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger.id == 'tap' and tap | length >= 3 and tap[0] == 'CVIP' }}"
+        sequence:
+          - action: comelit_vip.ring_action
+            continue_on_error: true
+            data:
+              ring_id: "{{ tap[1] }}"
+              action: "{{ tap[2] }}"
+              reply: "{{ tap[3] if tap | length > 3 else 1 }}"
+      # A ring, its picture, its clip, its end: the same notification, updated.
+      - conditions:
+          - condition: template
+            value_template: >-
+              {{ trigger.id in ['ring', 'preview', 'ended'] and not too_soon
+                 and (trigger.id != 'preview' or (stage == 'picture' and show_picture) or (stage == 'clip' and show_clip)) }}
+        sequence:
+          - repeat:
+              for_each: "{{ targets }}"
+              sequence:
+                - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+                  continue_on_error: true
+                  data:
+                    title: Türklingel
+                    message: "{{ message | trim }}"
+                    data: "{{ payload }}"

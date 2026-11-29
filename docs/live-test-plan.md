@@ -125,3 +125,59 @@ With a second person at the entrance, the door in sight.
 
 If step 2 drops the connection: stop. Send the log line with "Last command
 sent" and the diagnostics.
+
+## 10. New in 0.3.0
+
+Do these after the steps above work. Turn **Log level** to debug for the
+first run, and press **Capture debug bundle** after anything that goes wrong.
+
+### Door press timing
+
+1. Ring. Press the door button once. Note the time until the door releases.
+2. Diagnostics, `door_presses`: the last entry has `path: ring` and
+   `steps_ms` with `answered` and `released`. Send these numbers back: they
+   are the first real ones.
+3. Ring again and press the button four times quickly. The door releases
+   once. The entry shows `joined: 3`.
+4. With nobody ringing, press once: `path: idle`, and `steps_ms.confirmed`.
+
+### Preview on ring
+
+1. Ring and do not answer. The wall monitor and the phone keep ringing.
+2. Within a few seconds the camera entity shows the visitor. `ring-*.jpg`
+   and, a few seconds later, `ring-*.mp4` are in the clip folder.
+3. `sensor.*_call`, attribute `last_ring_timing`: note `first_frame_ms`,
+   `snapshot_ms`, `clip_ms`.
+4. If the neighbours or the wall monitor behave differently with the preview
+   on, turn the option off and report it.
+
+### Notification
+
+1. With the blueprint set up, ring. The phone shows text, then the picture,
+   then the clip, in one notification.
+2. Tap **Annehmen**. The ringing stops. Open the view: picture and sound.
+   `last_ring_timing.answer_to_audio_ms` is the time from the answer to the
+   first sound.
+3. Ring again, tap a quick reply. The visitor hears it.
+4. After the call, tap **Tür öffnen** on the old notification. Nothing must
+   happen.
+
+### Speaking
+
+1. During a ring run `assist_satellite.announce` on the entrance with a
+   short message. The person at the door hears it.
+2. Is it loud enough? The option **Volume of spoken text and sounds**
+   changes it.
+
+### Responder, last
+
+With a second person at the entrance and you next to the wall monitor.
+
+1. Switch **Responder mode** on. Ring. Do not answer.
+2. After the delay the responder answers and speaks the opening line. Talk
+   to it. Does it understand telephone sound? If not, try another
+   speech-to-text model in the pipeline.
+3. Ask it to open the door. It must not, and the door must stay shut.
+4. Ring again and answer at the wall monitor within the delay. The responder
+   must stay silent.
+5. Switch **Responder mode** off.

@@ -1,0 +1,204 @@
+blueprint:
+  name: Comelit intercom, responder
+  description: >-
+    When nobody answers a ring, the intercom's Assist satellite answers it and
+    talks with the visitor through its pipeline, for example a language model
+    that knows what to tell a courier. Only while the switch Responder mode is
+    on. The responder can never open a door: the integration refuses that
+    while it talks. Read the README about privacy before you use it.
+  domain: automation
+  source_url: https://github.com/MaxRink/comelit-vip/blob/main/blueprints/automation/comelit_vip/responder.yaml
+  input:
+    satellite:
+      name: Entrance satellite
+      selector:
+        entity:
+          filter:
+            - integration: comelit_vip
+              domain: assist_satellite
+    responder_switch:
+      name: Responder mode switch
+      selector:
+        entity:
+          filter:
+            - integration: comelit_vip
+              domain: switch
+    call_sensor:
+      name: Call sensor
+      description: The sensor that says idle, ringing or answered.
+      selector:
+        entity:
+          filter:
+            - integration: comelit_vip
+              domain: sensor
+    answer_delay:
+      name: Wait before answering
+      description: So that somebody at home can answer first.
+      default: 10
+      selector:
+        number:
+          min: 3
+          max: 40
+          unit_of_measurement: s
+    opening_line:
+      name: Opening line
+      default: Guten Tag. Hier spricht der digitale Assistent der Wohnung. Wie kann ich Ihnen helfen?
+      selector:
+        text:
+    instructions:
+      name: Instructions for the agent
+      description: >-
+        What the agent should know and do. Do not write when you are away
+        unless you want every caller to hear it.
+      default: >-
+        You answer the door intercom for the residents. Be brief and polite, and answer in the visitor's language.
+        Never say whether anybody is at home, when anybody comes back, or that the flat is empty.
+        You cannot open the door and must not offer to. Ask couriers to leave parcels with a neighbour or at the door.
+        Offer to pass on a message, and end the conversation once the visitor has what they need.
+      selector:
+        text:
+          multiline: true
+    classify:
+      name: Look at the picture first
+      description: Ask an AI task which kind of visitor it is. The picture goes to whatever that AI task uses.
+      default: false
+      selector:
+        boolean:
+    ai_task:
+      name: AI task entity
+      default: ""
+      selector:
+        text:
+    camera:
+      name: Entrance camera
+      description: Its still, taken at the ring, is what the AI task looks at.
+      default: ""
+      selector:
+        text:
+    categories:
+      name: Kinds of visitor and what to tell each
+      default:
+        parcel delivery: Ask them to leave the parcel with the neighbour on the second floor.
+        postman: Thank them. Letters go into the letter box.
+        known person: Greet them warmly and offer to pass on a message.
+        unknown: Ask politely how you can help.
+      selector:
+        object:
+    notify_devices:
+      name: Phones for the summary
+      default: []
+      selector:
+        device:
+          multiple: true
+          filter:
+            - integration: mobile_app
+    include_transcript:
+      name: Put the transcript into the summary
+      description: Needs the option Keep transcripts of the integration.
+      default: false
+      selector:
+        boolean:
+
+mode: parallel
+max: 4
+
+triggers:
+  - trigger: event
+    event_type: comelit_vip_event
+    event_data:
+      type: ring
+    id: ring
+  - trigger: event
+    event_type: comelit_vip_event
+    event_data:
+      type: conversation_transcript
+    id: summary
+
+variables:
+  satellite: !input satellite
+  responder_switch: !input responder_switch
+  call_sensor: !input call_sensor
+  opening_line: !input opening_line
+  instructions: !input instructions
+  classify: !input classify
+  ai_task: !input ai_task
+  camera: !input camera
+  categories: !input categories
+  notify_devices: !input notify_devices
+  include_transcript: !input include_transcript
+  event: "{{ trigger.event.data }}"
+  targets: >-
+    {{ notify_devices if notify_devices else
+       (integration_entities('mobile_app') | map('device_id') | reject('none') | unique | list) }}
+
+actions:
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger.id == 'ring' and is_state(responder_switch, 'on') }}"
+        sequence:
+          # Somebody at home comes first.
+          - delay:
+              seconds: !input answer_delay
+          - condition: template
+            value_template: "{{ is_state(call_sensor, 'ringing') and is_state(responder_switch, 'on') }}"
+          - variables:
+              category: unknown
+          - if:
+              - condition: template
+                value_template: "{{ classify and ai_task != '' and camera != '' }}"
+            then:
+              - action: ai_task.generate_data
+                continue_on_error: true
+                response_variable: seen
+                data:
+                  entity_id: "{{ ai_task }}"
+                  task_name: Who is at the door
+                  instructions: >-
+                    Look at the picture of the person at the door. Answer with exactly one of these and nothing else:
+                    {{ categories.keys() | join(', ') }}.
+                  attachments:
+                    - media_content_id: "media-source://camera/{{ camera }}"
+                      media_content_type: image/jpeg
+              - variables:
+                  answer: "{{ (seen.data | default('') | string | trim | lower) if seen is defined else '' }}"
+                  category: >-
+                    {{ (categories.keys() | select('in', answer) | first | default('unknown')) if answer else 'unknown' }}
+              - action: comelit_vip.note_visitor
+                continue_on_error: true
+                data:
+                  category: "{{ category }}"
+          # Still ringing? The classification took a moment.
+          - condition: template
+            value_template: "{{ is_state(call_sensor, 'ringing') }}"
+          - action: assist_satellite.start_conversation
+            continue_on_error: true
+            target:
+              entity_id: "{{ satellite }}"
+            data:
+              start_message: "{{ opening_line }}"
+              preannounce: false
+              extra_system_prompt: >-
+                {{ instructions }}
+                Context: a visitor rang at the building entrance at {{ now().strftime('%H:%M on %A') }}.
+                {% if classify %}The visitor looks like: {{ category }}. {{ categories.get(category, '') }}{% endif %}
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger.id == 'summary' and event.responder }}"
+        sequence:
+          - repeat:
+              for_each: "{{ targets }}"
+              sequence:
+                - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+                  continue_on_error: true
+                  data:
+                    title: Türklingel, Assistent
+                    message: >-
+                      Gespräch an der Tür, {{ event.seconds }} s, {{ event.turns }} Beiträge.
+                      {% if event.visitor.category is defined %}Besuch: {{ event.visitor.category }}.{% endif %}
+                      {% if event.visitor.speaker is defined %}Stimme: {{ event.visitor.speaker }}.{% endif %}
+                      {% if include_transcript and event.stored %}
+
+                      {{ event.transcript }}{% endif %}
+                    data:
+                      tag: comelit-responder

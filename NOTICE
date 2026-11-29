@@ -32,3 +32,14 @@ Used as a reference implementation, re-implemented in Python, with thanks:
 The upstream project credits ttmx/comelit-vip and
 antoiba86/hass-comelit-intercom-local for the parts it was built on. See the
 README.
+
+Added in 0.3.0:
+
+- Home Assistant core (Apache-2.0), components assist_satellite and voip. The
+  Assist satellite follows the contract of the VoIP satellite: 16 kHz PCM to
+  the pipeline, the reply fetched from the text-to-speech stream by its token.
+  Re-implemented, no code taken.
+- contrib/speaker-id uses Resemblyzer (Apache-2.0) at run time. It is not part
+  of the integration.
+- docs/intercom-view.yaml uses the WebRTC Camera card by AlexxIT (MIT) at run
+  time.

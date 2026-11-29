@@ -13,7 +13,9 @@ It adds answering, two-way sound, the picture of a ring, door release during a
 ring, a guard for the shared bus, and handling of a monitor that sleeps. The
 domain is still `comelit_vip`, so an existing entry keeps working. See the
 [changelog](CHANGELOG.md), the [feature matrix](docs/feature-matrix.md), the
-guide to [two-way talk](docs/two-way-talk.md) and the
+guide to [two-way talk](docs/two-way-talk.md), the
+[architecture](docs/architecture.md) with state and sequence diagrams of every
+flow, the [upgrade notes for 0.3.0](docs/upgrade-0.3.0.md) and the
 [live test plan](docs/live-test-plan.md). The additions were tested against a
 fake panel, not yet against a real one.
 
@@ -606,6 +608,27 @@ The relay has no password, and a `DESCRIBE` starts a call, so any device that
 can reach the port can keep the panel in a call for as long as it stays
 connected. That does not block the doorbell, but it does block any other
 client's calls and the ring captures above.
+
+## Notifications and the intercom view
+
+Two blueprints and a dashboard view are shipped. They are yours to change.
+
+- [`ring_notification.yaml`](blueprints/automation/comelit_vip/ring_notification.yaml):
+  one notification per ring, updated in place from text to picture to clip,
+  for Android and iOS. Buttons: **Annehmen**, **Tür öffnen** (the phone asks
+  to be unlocked first), one per quick reply, and **Live**. A tap goes to
+  `comelit_vip.ring_action` with the ring's id. The integration does each
+  action once and only for that ring, so an old notification opens nothing
+  and a restart of Home Assistant loses nothing. Android shows three buttons.
+- [`responder.yaml`](blueprints/automation/comelit_vip/responder.yaml): see
+  [Responder mode](#responder-mode-the-satellite-answers-for-you).
+- [`docs/intercom-view.yaml`](docs/intercom-view.yaml): a view with video,
+  sound and microphone through the WebRTC Camera card, big buttons for
+  Annehmen, Auflegen, Tür öffnen and the quick replies, and a status line.
+  The microphone needs Home Assistant opened over `https://`.
+
+Import a blueprint under **Settings > Automations > Blueprints > Import
+blueprint** with its GitHub address.
 
 ## Debugging
 

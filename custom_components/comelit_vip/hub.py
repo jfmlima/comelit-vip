@@ -245,6 +245,7 @@ class ComelitVipHub:
         self._conversation_started = self.now()
         self._ring_actions_used: set[tuple] = set()
         self._previous_ring_at: float | None = None
+        self._ring_gap: int | None = None
         self.conversation_active = False
         self.conversation_max_seconds: float = DEFAULT_CONVERSATION_SECONDS
         # Takes the entrance's sound of an answered call, A-law, while somebody listens.
@@ -832,6 +833,7 @@ class ComelitVipHub:
         if entrance:
             now = self.hass.loop.time()
             data["seconds_since_last_ring"] = None if self._previous_ring_at is None else round(now - self._previous_ring_at)
+            self._ring_gap = data["seconds_since_last_ring"]
             self._previous_ring_at = now
             self.ring_id = secrets.token_hex(4)
             self._ring_actions_used.clear()
@@ -992,7 +994,13 @@ class ComelitVipHub:
             args += ["-movflags", "+faststart", "-y", str(clip)]
         timeout = (self.preview_clip_seconds if clip is not None else 0) + SNAPSHOT_TIMEOUT
         ffmpeg = self._spawn(self._run_ffmpeg(args, timeout=timeout, capture=False), "comelit_vip.preview")
-        base = {"type": EVENT_RING_PREVIEW, "entrance": target, "origin": event.origin, "ring_id": self.ring_id}
+        base = {
+            "type": EVENT_RING_PREVIEW,
+            "entrance": target,
+            "origin": event.origin,
+            "ring_id": self.ring_id,
+            "seconds_since_last_ring": self._ring_gap,
+        }
         try:
             still = b""
             while not still:

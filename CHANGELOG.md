@@ -2,10 +2,17 @@
 
 This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
-## Unreleased
+## 0.3.0 - 2026-11-29
+
+Tested against the project's fake panel, a fake Assist pipeline and a fake
+speaker service. Not yet tested against a real panel. See
+`docs/live-test-plan.md` and `docs/upgrade-0.3.0.md`.
 
 ### Added
 
+- Blueprints `ring_notification.yaml` and `responder.yaml`, the dashboard
+  view `docs/intercom-view.yaml`, and `docs/architecture.md` with state and
+  sequence diagrams of every flow. CI renders the diagrams.
 - A logger per part of the integration (`link`, `call`, `door`, `media`,
   `rtsp`, `bus_guard`, `satellite`, `speaker_id`, `viper.wire`). At info, the
   default, every change of state and every reconnect is logged with its

@@ -9,6 +9,8 @@ _HAS_HA = importlib.util.find_spec("pytest_homeassistant_custom_component") is n
 pytest_plugins = ["pytest_homeassistant_custom_component"] if _HAS_HA else []
 
 if _HAS_HA:
+    # At collection: later, Home Assistant's loader has its own idea of what custom_components is.
+    from custom_components.comelit_vip.hub import ComelitVipHub
 
     @pytest.fixture(autouse=True)
     async def core_integration(request):
@@ -21,8 +23,6 @@ if _HAS_HA:
     @pytest.fixture(autouse=True)
     def no_real_ffmpeg(request, monkeypatch):
         """Keep the ring preview from starting a real ffmpeg; a test that wants one sets its own."""
-        from custom_components.comelit_vip.hub import ComelitVipHub
-
         if request.node.name.startswith("test_binary_"):
             return  # these test the lookup of the binary itself
 

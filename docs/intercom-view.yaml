@@ -1,0 +1,82 @@
+# A dashboard view for the intercom. Add it as a view of a dashboard:
+# Edit dashboard > three dots > Raw configuration editor, and paste it under "views:".
+#
+# Needs the custom card "WebRTC Camera" by AlexxIT (install it through HACS
+# or your marketplace: https://github.com/AlexxIT/WebRTC).
+#
+# The microphone works only when Home Assistant is opened over https://.
+# A browser, and the companion app with it, gives no page on plain http://
+# the microphone.
+#
+# Replace the entity ids with yours. They are listed on the device page of
+# the integration.
+- title: Türklingel
+  path: intercom
+  icon: mdi:doorbell-video
+  type: panel
+  cards:
+    - type: vertical-stack
+      cards:
+        - type: custom:webrtc-camera
+          url: rtsp://127.0.0.1:8554/comelit
+          mode: webrtc
+          media: video,audio,microphone
+          muted: false
+          poster: /api/camera_proxy/camera.comelit_intercom_entrance
+        - type: markdown
+          content: >-
+            **{{ states('sensor.comelit_intercom_call') }}**
+            {% set t = state_attr('sensor.comelit_intercom_call', 'last_ring_timing') or {} %}
+            {% if t.first_frame_ms is defined %} · Bild nach {{ (t.first_frame_ms / 1000) | round(1) }} s{% endif %}
+            {% if t.answer_to_audio_ms is defined %} · Ton nach {{ (t.answer_to_audio_ms / 1000) | round(1) }} s{% endif %}
+        - type: horizontal-stack
+          cards:
+            - type: button
+              name: Annehmen
+              icon: mdi:phone
+              icon_height: 64px
+              entity: button.comelit_intercom_answer
+              tap_action:
+                action: toggle
+            - type: button
+              name: Auflegen
+              icon: mdi:phone-hangup
+              icon_height: 64px
+              entity: button.comelit_intercom_hang_up
+              tap_action:
+                action: toggle
+            - type: button
+              name: Tür öffnen
+              icon: mdi:door-open
+              icon_height: 64px
+              entity: button.comelit_intercom_entrance_lock
+              tap_action:
+                action: toggle
+                confirmation:
+                  text: Haustür öffnen?
+        - type: horizontal-stack
+          cards:
+            - type: button
+              name: Ich komme gleich.
+              icon: mdi:message-reply-text
+              tap_action:
+                action: perform-action
+                perform_action: comelit_vip.quick_reply
+                data:
+                  reply: 1
+            - type: button
+              name: Paket vor die Tür
+              icon: mdi:package-variant
+              tap_action:
+                action: perform-action
+                perform_action: comelit_vip.quick_reply
+                data:
+                  reply: 2
+            - type: button
+              name: Einen Moment bitte.
+              icon: mdi:timer-sand
+              tap_action:
+                action: perform-action
+                perform_action: comelit_vip.quick_reply
+                data:
+                  reply: 3

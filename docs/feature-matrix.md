@@ -98,6 +98,21 @@ is the one to use for reliable events.
 | Several entrances | one relay path per entrance | upstream | call | |
 | CCTV cameras (`rtsp-camera-address-book`) | RTSP URLs in the configuration | unknown | | ViP IP systems only. A Simplebus2 6741W has none. |
 
+## Speaking, responder and debugging
+
+| Capability | Status | Notes |
+|---|---|---|
+| Ring preview: picture and clip without answering | added | On by default. |
+| Assist satellite: announce, conversation, question | added | Inside a ring's call only. |
+| Quick replies | added | Buttons and an action. |
+| Responder mode | added | Off by default. Never opens a door; refused in code. |
+| Visitor classification from the picture | added | In the responder blueprint, through an AI task. |
+| Transcripts | added | Opt-in. Satellite conversations only. |
+| Speaker identification | added, experimental | Opt-in, local service only. |
+| Transcribing calls a person takes | not implemented | There is no speech-to-text on those. |
+| Notification with picture, clip and single-use buttons | added | Blueprint. |
+| Log level, protocol trace, debug bundle | added | From the UI. |
+
 ## Bus safety
 
 | Capability | Status | Notes |
