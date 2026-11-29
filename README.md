@@ -23,6 +23,9 @@ fake panel, not yet against a real one.
 |---|---|
 | `button.*` | One per entry in the panel's door and actuator address books. Fires the relay. Reconnects first if the link is down. A door button pressed during a ring answers it, releases inside the call and hangs up. |
 | `button.*_answer` | Answers the ring from an entrance. |
+| `assist_satellite.*_entrance` | The entrance as an Assist satellite: announce, start a conversation, ask a question. |
+| `select.*_assistant`, `select.*_finished_speaking_detection` | The satellite's pipeline, and how long a pause ends a sentence. |
+| `button.*` (quick replies) | One per quick reply. Says it at the entrance during a ring or call. |
 | `button.*_hang_up` | Hangs up the call Home Assistant answered or placed. |
 | `event.*_doorbell` | `ring` for a visitor at an entrance panel, `floor_call` for the bell at your flat door, `internal_call` for any other call. Then `answered` if Home Assistant took it. At the end `missed_call` or `answered_elsewhere` if it did not, and always `call_ended`. Also on the bus as `comelit_vip_event`. |
 | `sensor.*_call` | `idle`, `ringing`, `answered` or `live_view`. Its attribute `recent_calls` holds the last 20 calls. |
@@ -295,6 +298,9 @@ your access point reports that the monitor joined the Wi-Fi.
 | Folder | `comelit_vip` inside Home Assistant's media folder | Where clips are written. Must be a media folder or an allowed path. On Home Assistant OS and in Docker that is `/media/comelit_vip`; in a venv it is `media/comelit_vip` under the configuration directory. |
 | Preview on ring | on | Join a ring from an entrance without answering; keep its first picture. Also replies to the ring at once, which makes a door press quicker. |
 | Preview clip | 5 s | Length of the clip of a ring, 0 to 30. 0: picture only. |
+| Quick replies | three German sentences | One per line, at most eight. Each becomes a button. |
+| Saying something answers the ring | on | Off: replies are refused until the ring was answered. |
+| Volume of spoken text and sounds | 100 % | 10 to 400. Not for the live microphone. |
 | Live view without a ring | off | Allows calls of Home Assistant's own to the entrance. Kit mode only. |
 | Longest call to the entrance | 30 s | Such a call is hung up after this time, 10 to 120. |
 | Seconds of call per minute on the shared bus | 45 | How long the relay's own calls may hold the bus within a minute, 5 to 60. |
@@ -359,6 +365,47 @@ watches yet, so that a view opened from a notification still finds it.
 The sound is G.711 A-law. The relay offers it as a second RTSP track to a
 client that asks for the ONVIF backchannel, as go2rtc does, and to any client
 while a call has its sound open. A third track takes the viewer's microphone.
+
+### Speaking and listening at the entrance
+
+The entrance panel is an **Assist satellite**, `assist_satellite.*_entrance`:
+Home Assistant's own model of a device that speaks and listens. It works
+inside the call of a ring from an entrance, and nowhere else. It never places
+a call.
+
+- `assist_satellite.announce` says a text or plays a sound at the entrance.
+- `assist_satellite.start_conversation` says an opening line, then listens to
+  the visitor and lets the satellite's Assist pipeline answer, turn by turn:
+  speech-to-text, the conversation agent or LLM, text-to-speech.
+- `assist_satellite.ask_question` asks and returns what the visitor said.
+
+The pipeline is chosen with `select.*_assistant`, as for any satellite. Its
+text-to-speech engine, language and voice are what the visitor hears. Nothing
+about voices is configured in this integration.
+
+What the integration adds is the conversion. Sound for the visitor goes
+through ffmpeg to G.711 A-law at 8 kHz and to the panel in 20 ms frames. The
+visitor's sound is decoded to 16 bit PCM at 16 kHz for speech-to-text. It is
+telephone sound, 300 to 3400 Hz: use a speech-to-text model that copes with
+that. Whisper models do; models trained on wide-band close-up speech only may
+not. The chime Home Assistant plays before an announcement is left out.
+
+A conversation ends when the visitor says nothing for one turn, when the call
+ends, or after the time limit in the options (60 s by default; the panel ends
+a call about 90 s after the sound opened).
+
+**Quick replies** are a list of short texts in the options, one per line.
+Each is a button and can be said with `comelit_vip.quick_reply` (`reply`: its
+number from 1, or its exact text). `comelit_vip.speak` (`text` or `media`) is
+a thin wrapper over the satellite's announcement. `comelit_vip.answer` and
+`comelit_vip.hangup` do what the buttons do.
+
+If the ring was not answered yet, speaking answers it first. The option
+**Saying something answers the ring** turns that off. Either way it happens
+only on an action of yours.
+
+After a reply the call stays up for 30 seconds, then it is hung up unless
+somebody watches or listens.
 
 ### Kit mode, bus-friendly
 

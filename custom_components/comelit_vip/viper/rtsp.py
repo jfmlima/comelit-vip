@@ -278,11 +278,13 @@ class RtspRelay:
         # one that joins a ring holds nothing the ring does not hold already.
         self.guard_exempt: Callable[[str], bool] | None = None
         self.talk_packets = 0
+        # Somebody uses the call without an RTSP connection, for example to say something.
+        self.holds = 0
 
     @property
     def viewers(self) -> int:
-        """Return how many clients are playing."""
-        return sum(1 for client in self._clients if client.playing)
+        """Return how many clients are playing, plus those who hold the call without being a client."""
+        return sum(1 for client in self._clients if client.playing) + self.holds
 
     # ------------------------------------------------------------------ server
     async def start(self) -> str:
@@ -424,9 +426,11 @@ class RtspRelay:
                 started = loop.time()
                 outcome = await self._relay_call(call, episode, None if exempt else self.guard.remaining(started))
                 ended = loop.time()
-                episode.call = None
+                # Shielded, and the call kept until it is closed: a stop that
+                # comes right now must not leave the call half closed.
                 with contextlib.suppress(Exception):
-                    await call.close()
+                    await asyncio.shield(call.close())
+                episode.call = None
                 if not exempt:
                     self.guard.record(started, ended, good=episode.frames > 0)
                 if outcome == "left" or self.viewers == 0:

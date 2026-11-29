@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
@@ -15,6 +16,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .const import (
     CONF_CALL_BUDGET,
+    CONF_CONVERSATION_SECONDS,
     CONF_EXPOSE_STREAM,
     CONF_KEEPALIVE_INTERVAL,
     CONF_LIVE_VIEW,
@@ -24,6 +26,7 @@ from .const import (
     CONF_PREVIEW_CLIP_SECONDS,
     CONF_PREVIEW_ON_RING,
     CONF_PROBE_INTERVAL,
+    CONF_QUICK_REPLIES,
     CONF_RECONNECT_MAX,
     CONF_RECORD_ON_RING,
     CONF_RECORD_PATH,
@@ -31,30 +34,42 @@ from .const import (
     CONF_RTSP_HOST,
     CONF_RTSP_PORT,
     CONF_SNAPSHOT_ON_RING,
+    CONF_SPEAK_AUTO_ANSWER,
+    CONF_TALK_GAIN,
     CONF_TOKEN,
     CONF_WEB_PORT,
     DEFAULT_CALL_BUDGET,
+    DEFAULT_CONVERSATION_SECONDS,
     DEFAULT_LIVE_VIEW_SECONDS,
     DEFAULT_PORT,
     DEFAULT_PREVIEW_CLIP_SECONDS,
+    DEFAULT_QUICK_REPLIES,
     DEFAULT_RECORD_SECONDS,
     DEFAULT_RTSP_PORT,
+    DEFAULT_TALK_GAIN,
     DEFAULT_WEB_PORT,
     DOMAIN,
     GRAB_MAX_SECONDS,
     GRAB_SECONDS,
+    MAX_QUICK_REPLIES,
     MODE_AUTO,
     PROBE_INTERVAL,
+    SERVICE_ANSWER,
     SERVICE_GRAB_VIDEO,
+    SERVICE_HANGUP,
+    SERVICE_QUICK_REPLY,
+    SERVICE_SPEAK,
 )
 from .hub import ComelitVipHub, default_record_path
 from .viper.session import ViperAuthError, ViperError
 
 PLATFORMS: list[Platform] = [
+    Platform.ASSIST_SATELLITE,
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
     Platform.CAMERA,
     Platform.EVENT,
+    Platform.SELECT,
     Platform.SENSOR,
 ]
 
@@ -148,10 +163,20 @@ async def async_update_options(hass: HomeAssistant, entry: ComelitVipEntry) -> N
     hub = entry.runtime_data
     moved = entry.options.get(CONF_RTSP_PORT, DEFAULT_RTSP_PORT) != hub.rtsp_port
     exposed = entry.options.get(CONF_EXPOSE_STREAM, False) != hub.expose_stream
-    if moved or exposed:
+    # The quick replies are buttons: a changed list needs them made again.
+    replies = quick_replies(entry) != hub.quick_replies
+    if moved or exposed or replies:
         await hass.config_entries.async_reload(entry.entry_id)
         return
     _apply_options(hub, entry)
+
+
+def quick_replies(entry: ComelitVipEntry) -> list[str]:
+    """Return the quick replies of the options: one per line, empty lines dropped."""
+    raw = entry.options.get(CONF_QUICK_REPLIES)
+    if raw is None:
+        return list(DEFAULT_QUICK_REPLIES)
+    return [line.strip() for line in str(raw).splitlines() if line.strip()][:MAX_QUICK_REPLIES]
 
 
 def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
@@ -167,6 +192,10 @@ def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
     reconnect = entry.options.get(CONF_RECONNECT_MAX)
     hub.reconnect_option = float(reconnect) if reconnect else None
     hub.probe_interval = float(entry.options.get(CONF_PROBE_INTERVAL, PROBE_INTERVAL))
+    hub.quick_replies = quick_replies(entry)
+    hub.conversation_max_seconds = float(entry.options.get(CONF_CONVERSATION_SECONDS, DEFAULT_CONVERSATION_SECONDS))
+    hub.speak_auto_answer = entry.options.get(CONF_SPEAK_AUTO_ANSWER, True)
+    hub.talk_gain = int(entry.options.get(CONF_TALK_GAIN, DEFAULT_TALK_GAIN))
     hub.preview_on_ring = entry.options.get(CONF_PREVIEW_ON_RING, True)
     hub.prearm_ring = hub.preview_on_ring
     hub.preview_clip_seconds = float(entry.options.get(CONF_PREVIEW_CLIP_SECONDS, DEFAULT_PREVIEW_CLIP_SECONDS))
@@ -175,6 +204,8 @@ def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
     hub.call_budget = float(entry.options.get(CONF_CALL_BUDGET, DEFAULT_CALL_BUDGET))
     hub.async_options_changed()
 
+
+TARGET_SCHEMA = vol.Schema({vol.Optional("entry_id"): cv.string, vol.Optional("device_id"): cv.string})
 
 GRAB_VIDEO_SCHEMA = vol.Schema(
     {
@@ -209,6 +240,48 @@ def _register_services(hass: HomeAssistant) -> None:
 
     hass.services.async_register(
         DOMAIN, SERVICE_GRAB_VIDEO, _grab_video, schema=GRAB_VIDEO_SCHEMA, supports_response=SupportsResponse.OPTIONAL
+    )
+
+    def _action(
+        name: str, schema: vol.Schema, run: Callable[[ComelitVipHub, ServiceCall, str], Awaitable[dict | None]]
+    ) -> None:
+        async def _handle(call: ServiceCall) -> ServiceResponse:
+            from .entity import async_initiator
+
+            hub = _hub_for(hass, call)
+            try:
+                return await run(hub, call, await async_initiator(hass, call.context, f"the {name} action"))
+            except ViperError as err:
+                raise HomeAssistantError(f"{name}: {err}") from err
+
+        hass.services.async_register(DOMAIN, name, _handle, schema=schema, supports_response=SupportsResponse.OPTIONAL)
+
+    async def _answer(hub: ComelitVipHub, call: ServiceCall, by: str) -> None:
+        await hub.async_answer()
+
+    async def _hangup(hub: ComelitVipHub, call: ServiceCall, by: str) -> None:
+        await hub.async_hang_up()
+
+    async def _speak(hub: ComelitVipHub, call: ServiceCall, by: str) -> dict:
+        return await hub.async_speak(call.data.get("text"), media=call.data.get("media"), by=by)
+
+    async def _quick_reply(hub: ComelitVipHub, call: ServiceCall, by: str) -> dict:
+        return await hub.async_quick_reply(call.data["reply"], by=by)
+
+    _action(SERVICE_ANSWER, TARGET_SCHEMA, _answer)
+    _action(SERVICE_HANGUP, TARGET_SCHEMA, _hangup)
+    _action(
+        SERVICE_SPEAK,
+        TARGET_SCHEMA.extend(
+            {
+                vol.Exclusive("text", "what"): cv.string,
+                vol.Exclusive("media", "what"): cv.string,
+            }
+        ),
+        _speak,
+    )
+    _action(
+        SERVICE_QUICK_REPLY, TARGET_SCHEMA.extend({vol.Required("reply"): vol.Any(cv.positive_int, cv.string)}), _quick_reply
     )
 
 

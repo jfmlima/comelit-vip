@@ -6,6 +6,17 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
 ### Added
 
+- The entrance panel is an Assist satellite. `assist_satellite.announce`,
+  `start_conversation` and `ask_question` work inside the call of a ring. The
+  pipeline select decides speech-to-text, agent and voice. The visitor's
+  sound is decoded to 16 kHz PCM for the pipeline; replies go to the panel as
+  talk-back. New option for the longest conversation.
+- Quick replies from the options, each as a button and through
+  `comelit_vip.quick_reply`. `comelit_vip.speak` wraps the satellite's
+  announcement. Options for the replies, whether speaking answers the ring,
+  and the volume. Bus event `spoken`.
+- Actions `comelit_vip.answer` and `comelit_vip.hangup`.
+
 - Preview on ring, on by default. A ring from an entrance is joined without
   answering. Its first picture is saved and becomes the camera's still. A
   short clip follows, as H.264 baseline MP4 with the index in front. New
@@ -26,6 +37,11 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 - Diagnostics count `planned_recycles`: the fresh connection taken every 50
   minutes for a fresh registration lease. These were the reconnects without
   a disconnect.
+
+### Fixed
+
+- A stream stopped in the moment its call ended could leave the call half
+  closed, with its timers still running.
 
 ### Changed
 

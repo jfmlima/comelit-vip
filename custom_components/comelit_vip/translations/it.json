@@ -61,7 +61,11 @@
           "live_view_seconds": "Durata massima della chiamata all'ingresso in secondi",
           "probe_interval": "Intervallo di sondaggio al risveglio in secondi",
           "preview_on_ring": "Anteprima alla chiamata",
-          "preview_clip_seconds": "Video di anteprima in secondi (0: nessun video)"
+          "preview_clip_seconds": "Video di anteprima in secondi (0: nessun video)",
+          "quick_replies": "Risposte rapide, una per riga",
+          "speak_auto_answer": "Dire qualcosa risponde alla chiamata",
+          "talk_gain": "Volume di testi parlati e suoni",
+          "conversation_seconds": "Durata massima della conversazione del satellite in secondi"
         },
         "data_description": {
           "expose_stream": "Spento: solo Home Assistant può aprire lo stream. Acceso: qualsiasi dispositivo in rete può farlo, e ogni stream aperto tiene una chiamata sul citofono, durante la quale il monitor a parete non si può usare.",
@@ -73,7 +77,11 @@
           "live_view_seconds": "Una chiamata avviata da Home Assistant viene chiusa dopo questo tempo, chiunque stia ancora guardando.",
           "probe_interval": "Finché la connessione è assente e il monitor non risulta in modalità Kit, Home Assistant prova la porta del monitor con questa cadenza. Un tentativo è una semplice connessione TCP. Il token viene inviato solo quando la porta risponde. Nulla raggiunge il bus.",
           "preview_on_ring": "A una chiamata da un ingresso Home Assistant si unisce alla chiamata senza rispondere e conserva la prima immagine come istantanea della telecamera e come file. Il monitor a parete e i telefoni continuano a squillare. La chiamata occupa comunque il bus.",
-          "preview_clip_seconds": "Un breve video del visitatore, salvato accanto all'immagine come MP4 riproducibile nelle notifiche del telefono."
+          "preview_clip_seconds": "Un breve video del visitatore, salvato accanto all'immagine come MP4 riproducibile nelle notifiche del telefono.",
+          "quick_replies": "Ogni riga diventa un pulsante e può essere detta all'ingresso durante una chiamata. Al massimo otto.",
+          "speak_auto_answer": "Acceso: una risposta rapida o l'azione Parla durante una chiamata senza risposta prima risponde, poi parla. Gli altri posti smettono di squillare. Spento: vengono rifiutate finché non si è risposto.",
+          "talk_gain": "100 lascia il suono com'è. Non cambia il microfono di una conversazione dal vivo.",
+          "conversation_seconds": "Una conversazione tra il satellite Assist e un visitatore termina dopo questo tempo."
         }
       }
     }
@@ -172,6 +180,11 @@
       "last_missed": {
         "name": "Ultima chiamata persa"
       }
+    },
+    "assist_satellite": {
+      "satellite": {
+        "name": "Posto esterno"
+      }
     }
   },
   "selector": {
@@ -212,6 +225,74 @@
         "snapshot": {
           "name": "Istantanea",
           "description": "Salva anche la prima immagine come JPEG accanto al video."
+        }
+      }
+    },
+    "answer": {
+      "name": "Rispondi",
+      "description": "Risponde alla chiamata da un ingresso.",
+      "fields": {
+        "device_id": {
+          "name": "Citofono",
+          "description": "Il citofono, se ce n'è più di uno."
+        },
+        "entry_id": {
+          "name": "Voce di configurazione",
+          "description": "La voce di configurazione del citofono, al posto del dispositivo."
+        }
+      }
+    },
+    "hangup": {
+      "name": "Riaggancia",
+      "description": "Chiude la chiamata a cui Home Assistant ha risposto o che ha avviato.",
+      "fields": {
+        "device_id": {
+          "name": "Citofono",
+          "description": "Il citofono, se ce n'è più di uno."
+        },
+        "entry_id": {
+          "name": "Voce di configurazione",
+          "description": "La voce di configurazione del citofono, al posto del dispositivo."
+        }
+      }
+    },
+    "speak": {
+      "name": "Parla",
+      "description": "Dice un testo o riproduce un suono all'ingresso, durante una chiamata, tramite il satellite Assist del citofono. La voce è quella della sua pipeline. Non avvia mai una chiamata.",
+      "fields": {
+        "device_id": {
+          "name": "Citofono",
+          "description": "Il citofono, se ce n'è più di uno."
+        },
+        "entry_id": {
+          "name": "Voce di configurazione",
+          "description": "La voce di configurazione del citofono, al posto del dispositivo."
+        },
+        "text": {
+          "name": "Testo",
+          "description": "Che cosa dire."
+        },
+        "media": {
+          "name": "Suono",
+          "description": "Al posto del testo: un id di sorgente multimediale o il percorso di un file audio in una cartella multimediale."
+        }
+      }
+    },
+    "quick_reply": {
+      "name": "Risposta rapida",
+      "description": "Dice all'ingresso una delle risposte rapide delle opzioni.",
+      "fields": {
+        "device_id": {
+          "name": "Citofono",
+          "description": "Il citofono, se ce n'è più di uno."
+        },
+        "entry_id": {
+          "name": "Voce di configurazione",
+          "description": "La voce di configurazione del citofono, al posto del dispositivo."
+        },
+        "reply": {
+          "name": "Risposta",
+          "description": "Il suo numero, da 1, o il suo testo esatto."
         }
       }
     }

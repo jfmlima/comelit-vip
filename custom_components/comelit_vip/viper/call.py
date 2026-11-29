@@ -35,7 +35,7 @@ import contextlib
 import logging
 import secrets
 import struct
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 
 from .ctp import (
     FLAG_DATA,
@@ -66,6 +66,7 @@ TALK_FRAME = 160
 TALK_INTERVAL = 0.02
 TALK_BUFFER = TALK_FRAME * 40  # 800 ms; older sound is dropped rather than played late
 TALK_SILENCE = b"\xd5" * TALK_FRAME
+SPEECH_MAX = 8000 * 60  # a minute of speech waiting to be said
 # After our audio request, how long the panel's own is waited for.
 PANEL_AUDIO_WAIT = 3.0
 # Sound comes fifty times a second; a pause this long means the call is gone.
@@ -117,6 +118,7 @@ class VideoCall:
         self.talk_received = 0
         self.talk_sent = 0
         self._talk_buffer = bytearray()
+        self._speech = bytearray()
         self._talker: asyncio.Task | None = None
         self._audio_offered = 0
         # Loop times, for the timeline of a ring.
@@ -144,6 +146,7 @@ class VideoCall:
         self.released = False  # the panel ended the call
         self.pictures = 0  # video packets with the marker bit: one per picture
         self.on_close: Callable[[], None] | None = None
+        self.on_audio: Callable[[bytes], None] | None = None  # the entrance's sound, A-law, as it arrives
         self.release_cause: int | None = None
         self.end_reason = ""
         self._watcher: asyncio.Task | None = None
@@ -204,9 +207,7 @@ class VideoCall:
                     self.tx_handle = request[1]  # where the panel wants our audio
 
             await self._request_video()
-            self._watcher = asyncio.create_task(self._watch_release(), name="comelit_vip.call_watch")
-            self._media_watcher = asyncio.create_task(self._watch_media(), name="comelit_vip.call_media")
-            self._refresher = asyncio.create_task(self._refresh_video(), name="comelit_vip.call_refresh")
+            self._start_tasks(self._watch_release())
         except BaseException:
             await self.close()
             raise
@@ -236,7 +237,14 @@ class VideoCall:
             await self.open_voice()
         else:
             await self._request_video()
-        self._watcher = asyncio.create_task(self._watch_inbound(conn), name="comelit_vip.call_watch")
+        self._start_tasks(self._watch_inbound(conn))
+
+    def _start_tasks(self, watch: Coroutine) -> None:
+        """Start what follows the call, unless it was closed while it was being set up."""
+        if self._closed:
+            watch.close()
+            return
+        self._watcher = asyncio.create_task(watch, name="comelit_vip.call_watch")
         self._media_watcher = asyncio.create_task(self._watch_media(), name="comelit_vip.call_media")
         self._refresher = asyncio.create_task(self._refresh_video(), name="comelit_vip.call_refresh")
 
@@ -266,7 +274,8 @@ class VideoCall:
         self._voice_conn = conn
         await conn.send(offer, FLAG_DATA)
         await self._request_video()
-        self._talker = asyncio.create_task(self._talk(), name="comelit_vip.call_talk")
+        if not self._closed:
+            self._talker = asyncio.create_task(self._talk(), name="comelit_vip.call_talk")
 
     async def _watch_inbound(self, conn: CtpConnection) -> None:
         """Finish when the ring this call takes part in is over."""
@@ -289,6 +298,17 @@ class VideoCall:
         if len(self._talk_buffer) > TALK_BUFFER:
             del self._talk_buffer[: len(self._talk_buffer) - TALK_BUFFER]
 
+    def say(self, alaw: bytes) -> None:
+        """Queue G.711 A-law speech, a whole sentence at a time. It is said before anything from a microphone."""
+        if not self.voice or self._closed:
+            return
+        self._speech += alaw[: max(SPEECH_MAX - len(self._speech), 0)]
+
+    @property
+    def speech_left(self) -> float:
+        """Return the seconds of queued speech not yet sent."""
+        return len(self._speech) / 8000
+
     async def _talk(self) -> None:
         """Send one 20 ms frame every 20 ms: what was given to ``talk``, or silence, as the app does."""
         loop = asyncio.get_running_loop()
@@ -304,7 +324,10 @@ class VideoCall:
                 await asyncio.sleep(delay)
             elif delay < -0.2:
                 due = loop.time()  # fell behind: do not send a burst to catch up
-            if len(self._talk_buffer) >= TALK_FRAME:
+            if self._speech:
+                payload = bytes(self._speech[:TALK_FRAME]).ljust(TALK_FRAME, TALK_SILENCE[:1])
+                del self._speech[:TALK_FRAME]
+            elif len(self._talk_buffer) >= TALK_FRAME:
                 payload = bytes(self._talk_buffer[:TALK_FRAME])
                 del self._talk_buffer[:TALK_FRAME]
             else:
@@ -360,6 +383,8 @@ class VideoCall:
                 self.first_audio_at = self._last_media
             if not self.voice or packet.payload_type != AUDIO_PAYLOAD_TYPE:
                 return
+            if self.on_audio is not None:
+                self.on_audio(packet.payload)
         else:
             self.frames += 1
             self.pictures += packet.marker

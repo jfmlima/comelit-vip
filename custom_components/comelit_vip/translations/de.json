@@ -85,6 +85,11 @@
         },
         "name": "Türklingel"
       }
+    },
+    "assist_satellite": {
+      "satellite": {
+        "name": "Türstation"
+      }
     }
   }
 }

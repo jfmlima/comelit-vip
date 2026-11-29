@@ -23,3 +23,57 @@ grab_video:
       default: false
       selector:
         boolean:
+answer:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: comelit_vip
+    entry_id:
+      selector:
+        config_entry:
+          integration: comelit_vip
+hangup:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: comelit_vip
+    entry_id:
+      selector:
+        config_entry:
+          integration: comelit_vip
+speak:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: comelit_vip
+    entry_id:
+      selector:
+        config_entry:
+          integration: comelit_vip
+    text:
+      example: Ich komme gleich.
+      selector:
+        text:
+          multiline: true
+    media:
+      example: media-source://media_source/local/sounds/moment.mp3
+      selector:
+        text:
+quick_reply:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: comelit_vip
+    entry_id:
+      selector:
+        config_entry:
+          integration: comelit_vip
+    reply:
+      required: true
+      example: 1
+      selector:
+        text:

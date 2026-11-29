@@ -61,7 +61,11 @@
           "live_view_seconds": "Longest call to the entrance in seconds",
           "probe_interval": "Wake probe interval in seconds",
           "preview_on_ring": "Preview on ring",
-          "preview_clip_seconds": "Preview clip in seconds (0: no clip)"
+          "preview_clip_seconds": "Preview clip in seconds (0: no clip)",
+          "quick_replies": "Quick replies, one per line",
+          "speak_auto_answer": "Saying something answers the ring",
+          "talk_gain": "Volume of spoken text and sounds",
+          "conversation_seconds": "Longest conversation of the satellite in seconds"
         },
         "data_description": {
           "expose_stream": "Off, only Home Assistant can open the stream. On, any device on the network can, and each open stream holds a call on the panel, during which the wall monitor cannot be used.",
@@ -73,7 +77,11 @@
           "live_view_seconds": "A call of Home Assistant's own is hung up after this time, whoever is still watching.",
           "probe_interval": "While the connection is down and the monitor is not known to be in Kit mode, Home Assistant tries the monitor's port this often. A try is a plain TCP connect. The token is only sent once the port answers. Nothing of it reaches the bus.",
           "preview_on_ring": "On a ring from an entrance, Home Assistant joins the ring's call without answering and keeps the first picture as the camera's still and as a file. The wall monitor and the phones keep ringing. The ring holds the bus anyway.",
-          "preview_clip_seconds": "A short clip of the visitor, saved next to the picture as an MP4 that phone notifications can play."
+          "preview_clip_seconds": "A short clip of the visitor, saved next to the picture as an MP4 that phone notifications can play.",
+          "quick_replies": "Each line becomes a button and can be said at the entrance during a ring. At most eight.",
+          "speak_auto_answer": "On: a quick reply or the speak action during an unanswered ring answers it first, then speaks. The other stations stop ringing. Off: they are refused until the ring was answered.",
+          "talk_gain": "100 leaves the sound as it is. It does not change the microphone of a live conversation.",
+          "conversation_seconds": "A conversation between the Assist satellite and a visitor ends after this time."
         }
       }
     }
@@ -172,6 +180,11 @@
       "last_missed": {
         "name": "Last missed call"
       }
+    },
+    "assist_satellite": {
+      "satellite": {
+        "name": "Entrance"
+      }
     }
   },
   "selector": {
@@ -212,6 +225,74 @@
         "snapshot": {
           "name": "Snapshot",
           "description": "Also save the first picture as a JPEG next to the clip."
+        }
+      }
+    },
+    "answer": {
+      "name": "Answer",
+      "description": "Answers the ring from an entrance.",
+      "fields": {
+        "device_id": {
+          "name": "Intercom",
+          "description": "The intercom, if there is more than one."
+        },
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The intercom's config entry, instead of the device."
+        }
+      }
+    },
+    "hangup": {
+      "name": "Hang up",
+      "description": "Hangs up the call Home Assistant answered or placed.",
+      "fields": {
+        "device_id": {
+          "name": "Intercom",
+          "description": "The intercom, if there is more than one."
+        },
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The intercom's config entry, instead of the device."
+        }
+      }
+    },
+    "speak": {
+      "name": "Speak",
+      "description": "Says a text or plays a sound at the entrance, during a ring or the call that follows it, through the intercom's Assist satellite. The voice is that of its pipeline. Never places a call.",
+      "fields": {
+        "device_id": {
+          "name": "Intercom",
+          "description": "The intercom, if there is more than one."
+        },
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The intercom's config entry, instead of the device."
+        },
+        "text": {
+          "name": "Text",
+          "description": "What to say."
+        },
+        "media": {
+          "name": "Sound",
+          "description": "Instead of a text: a media source id, or the path of a sound file in a media folder."
+        }
+      }
+    },
+    "quick_reply": {
+      "name": "Quick reply",
+      "description": "Says one of the quick replies from the options at the entrance.",
+      "fields": {
+        "device_id": {
+          "name": "Intercom",
+          "description": "The intercom, if there is more than one."
+        },
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The intercom's config entry, instead of the device."
+        },
+        "reply": {
+          "name": "Reply",
+          "description": "Its number, from 1, or its exact text."
         }
       }
     }

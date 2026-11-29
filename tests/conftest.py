@@ -11,6 +11,14 @@ pytest_plugins = ["pytest_homeassistant_custom_component"] if _HAS_HA else []
 if _HAS_HA:
 
     @pytest.fixture(autouse=True)
+    async def core_integration(request):
+        """Set up the ``homeassistant`` integration, which the conversation component of the Assist satellite needs."""
+        if "hass" in request.fixturenames:
+            from homeassistant.setup import async_setup_component
+
+            assert await async_setup_component(request.getfixturevalue("hass"), "homeassistant", {})
+
+    @pytest.fixture(autouse=True)
     def no_real_ffmpeg(request, monkeypatch):
         """Keep the ring preview from starting a real ffmpeg; a test that wants one sets its own."""
         from custom_components.comelit_vip.hub import ComelitVipHub

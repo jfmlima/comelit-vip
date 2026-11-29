@@ -62,6 +62,18 @@
   "services": {
     "grab_video": {
       "service": "mdi:record-rec"
+    },
+    "answer": {
+      "service": "mdi:phone"
+    },
+    "hangup": {
+      "service": "mdi:phone-hangup"
+    },
+    "speak": {
+      "service": "mdi:bullhorn"
+    },
+    "quick_reply": {
+      "service": "mdi:message-reply-text"
     }
   }
 }

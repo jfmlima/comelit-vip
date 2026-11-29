@@ -7,6 +7,7 @@ from homeassistant.components.button import ButtonEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ComelitVipEntry
@@ -35,6 +36,14 @@ async def async_setup_entry(
         entities += [ComelitVipSnapshotButton(hub, address, name, only=only) for name, address in config.entrances]
         entities += [ComelitVipLiveViewButton(hub, address, name, only=only) for name, address in config.entrances]
         entities.append(ComelitVipGrabButton(hub))
+        entities += [ComelitVipQuickReplyButton(hub, number, text) for number, text in enumerate(hub.quick_replies, 1)]
+    # Buttons of quick replies that were removed from the options.
+    registry = er.async_get(hass)
+    for item in er.async_entries_for_config_entry(registry, entry.entry_id):
+        prefix = f"{hub.unique_id}_quick_reply_"
+        number = item.unique_id[len(prefix) :] if item.unique_id.startswith(prefix) else ""
+        if item.domain == "button" and number.isdigit() and int(number) > len(hub.quick_replies):
+            registry.async_remove(item.entity_id)
     async_add_entities(entities)
 
 
@@ -211,3 +220,24 @@ class ComelitVipHangUpButton(ComelitVipEntity, ButtonEntity):
             await self.hub.async_hang_up()
         except ViperError as err:
             raise HomeAssistantError(f"could not hang up: {err}") from err
+
+
+class ComelitVipQuickReplyButton(ComelitVipEntity, ButtonEntity):
+    """Says one of the quick replies at the entrance. Works during a ring or the call that follows it."""
+
+    _attr_icon = "mdi:message-reply-text"
+
+    def __init__(self, hub: ComelitVipHub, number: int, text: str) -> None:
+        """Set up the button for the reply with this number, from 1."""
+        super().__init__(hub, f"quick_reply_{number}")
+        self._number = number
+        self._attr_name = text if len(text) <= 40 else f"{text[:39]}…"
+        self._attr_extra_state_attributes = {"reply": number, "text": text}
+
+    async def async_press(self) -> None:
+        """Press the button."""
+        try:
+            by = await async_initiator(self.hass, self._context, f"the quick reply {self._number} button")
+            await self.hub.async_quick_reply(self._number, by=by)
+        except ViperError as err:
+            raise HomeAssistantError(f"nothing was said: {err}") from err
