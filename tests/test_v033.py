@@ -11,6 +11,7 @@ from io import BytesIO
 import pytest
 from fake_panel import ENTRANCE, until
 from homeassistant.const import CONF_HOST, CONF_TOKEN
+from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from test_live_switch import _turn
 from test_live_view import on, panel  # noqa: F401
@@ -26,6 +27,7 @@ from custom_components.comelit_vip.const import (
 )
 from custom_components.comelit_vip.speech import WavToAlaw
 from custom_components.comelit_vip.viper.call import VideoCall, _video_settings
+from custom_components.comelit_vip.viper.discovery import DeviceInfo
 from custom_components.comelit_vip.viper.frames import MGMT_HANDLE
 from custom_components.comelit_vip.viper.h264 import VideoGate, parse_sps
 
@@ -96,6 +98,21 @@ async def test_no_deprecated_device_lookup(hass, on, panel):  # noqa: F811
         warnings.simplefilter("always")
         on.runtime_data._remember()
     assert not [item for item in caught if "async_get_device" in str(item.message)]
+
+
+async def test_new_device_lookup_gets_the_entry_id(hass, on, panel, monkeypatch):  # noqa: F811
+    """Home Assistant 2026.11 added the lookup with a required ``config_entry_id``."""
+    seen = []
+
+    def by_identifier(self, identifier, config_entry_id):
+        seen.append((identifier, config_entry_id))
+
+    monkeypatch.setattr(dr.DeviceRegistry, "async_get_device_by_identifier", by_identifier, raising=False)
+    hub = on.runtime_data
+    # The fake panel answers no discovery, so give the hub the monitor it would have found.
+    monkeypatch.setattr(hub, "device", DeviceInfo("SB000042", "00:00:00:00:00:01", "", "", "1.0", "", "0"))
+    hub._remember()
+    assert seen == [((DOMAIN, on.runtime_data.unique_id), on.entry_id)]
 
 
 async def test_a_channel_the_panel_closes_is_acknowledged(hass, on, panel, caplog):  # noqa: F811

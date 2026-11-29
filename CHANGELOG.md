@@ -2,6 +2,15 @@
 
 This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
+## 0.3.4 - 2026-11-29
+
+### Fixed
+
+- 0.3.3 did not start on Home Assistant 2026.11: the new device lookup
+  `async_get_device_by_identifier` needs the config entry id as a second
+  argument. A test now calls it with the real signature; before, the test
+  environment had no such method, so the code path never ran.
+
 ## 0.3.3 - 2026-11-29
 
 Tested against the fake panel and a fake speech-to-text engine. Not yet

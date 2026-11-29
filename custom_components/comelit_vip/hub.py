@@ -650,7 +650,7 @@ class ComelitVipHub:
         # Newer Home Assistant has a lookup by one identifier, and deprecates the old call for it.
         by_identifier = getattr(registry, "async_get_device_by_identifier", None)
         if by_identifier is not None:
-            device = by_identifier((DOMAIN, self.unique_id))
+            device = by_identifier((DOMAIN, self.unique_id), self.entry_id)
         else:
             device = registry.async_get_device(identifiers={(DOMAIN, self.unique_id)})
         if device is not None and device.model != self.device.model:
