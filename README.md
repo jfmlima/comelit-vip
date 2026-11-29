@@ -16,7 +16,7 @@ domain is still `comelit_vip`, so an existing entry keeps working. See the
 guide to [two-way talk](docs/two-way-talk.md), the
 [architecture](docs/architecture.md) with state and sequence diagrams of every
 flow, the upgrade notes for [0.3.0](docs/upgrade-0.3.0.md) and
-[0.3.1](docs/upgrade-0.3.1.md), and the
+[0.3.1](docs/upgrade-0.3.1.md) and [0.3.2](docs/upgrade-0.3.2.md), and the
 [live test plan](docs/live-test-plan.md). The additions were tested against a
 fake panel, not yet against a real one.
 
@@ -44,6 +44,7 @@ fake panel, not yet against a real one.
 | `binary_sensor.*_connection` | The link to the monitor. Diagnostic. |
 | `binary_sensor.*_power_management_always_on` | The monitor's `pm-always-on` flag. Off means it sleeps between calls. Diagnostic. |
 | `sensor.*_last_connected` | When the link last came up. Diagnostic. |
+| `number.*_speaking_volume` | Volume of everything said at the entrance, 0 to 200 %. |
 | `button.*_reconnect` | Reconnects now. Diagnostic. |
 | `select.*_log_level`, `switch.*_protocol_trace`, `button.*_capture_debug_bundle` | See [Debugging](#debugging). |
 | `binary_sensor.*_bus_guard` | On while calls to the entrance are refused to spare the shared bus. Diagnostic. |
@@ -89,8 +90,6 @@ session saw since Home Assistant started.
 ## Not included
 
 - **The panel's stored video messages.** No known way to read them.
-- **Sound on a live view without a ring.** The sound opens only on a call
-  that was answered.
 - **Calling another flat's monitor.** Not documented anywhere.
 - **Do not disturb, mute, ringtones.** The app protocol does not show them.
 - **Face recognition events.** Documented, not implemented.
@@ -513,6 +512,16 @@ in. Its state is the real state of the call.
   (45 s by default), whatever the slider says.
 - `sensor.*_live_view_ends` is the time the call ends, for a countdown. The
   switch has `remaining_seconds` and `until` as attributes.
+- **Sound.** The switch opens the sound with the call, as the talk key of a
+  monitor does after a self activation: you hear the entrance, and the card's
+  microphone, the quick replies, `comelit_vip.speak` and
+  `assist_satellite.announce` are heard there. The option **Sound in the live
+  view** turns it off. This opens a microphone and a speaker at an entrance
+  where nobody rang, in a building you share. It happens only on your switch,
+  and each call is logged with who started it. A conversation of the
+  satellite, and so the responder, is never held on a live view. A snapshot
+  and a grabbed video are silent. With sound a panel is reported to need
+  about 20 s before it takes the next call.
 - A card that opens the stream while the switch is on joins the call. It
   cannot start one while the switch is off, and it cannot keep the call past
   the timeout.
@@ -576,6 +585,48 @@ automation:
 ```
 
 ### What a call gives
+
+### Picture quality
+
+The panel's picture is small: 320x240 at about 12 frames a second, a key
+frame about every three seconds. It will never look like a modern camera.
+Grey or coloured blocks and smeared areas are something else, though: that is
+a decoder fed with video it cannot follow. Since 0.3.2 the relay passes on
+only what decodes:
+
+- **One stream.** The call takes video on whatever channel the panel uses. If
+  two streams arrive side by side, only the first is shown. Mixed together
+  they are rubble.
+- **From a key frame.** A stream, and every viewer that joins, starts at a
+  key frame, with the parameter sets in front of it. When a viewer joins, the
+  video request is sent again, which has been seen to bring a key frame
+  sooner. The protocol has no request for a key frame as such.
+- **Not after a loss.** If a packet is missing or out of order, the rest of
+  that group of pictures is held back until the next key frame. The picture
+  stands still for up to three seconds instead of breaking up.
+
+Video comes inside the TCP connection, so nothing is lost on the way. A gap
+can only come from the panel or from a viewer that does not keep up.
+
+After a call the diagnostics say which it was, under
+`bus_guard.last_call.video` and in each entry of `calls_of_our_own.recent`:
+
+| Field | Reading |
+|---|---|
+| `width`, `height`, `profile`, `fields` | what the panel encodes. `fields: true` is an interlaced picture, which looks squashed or combed in a browser. |
+| `fps`, `kbps`, `key_frame_interval_s` | the source. A few hundred kbit/s at this size is all there is. |
+| `sequence_gaps`, `packets_lost`, `dropped_until_key_frame`, `resyncs` | loss. All zero and still blocky means the source, or the player. |
+| `packets_of_other_streams`, `sources` | more than one source means the panel sent two streams. Before 0.3.2 they were mixed. |
+| `queue_drops` | the relay could not hand the video on fast enough. |
+
+The option **Ask for the larger picture** requests 800x480 at a higher bit
+rate. It is off and experimental: a 6741W is reported to answer with 640x240
+fields. Try it, look at the numbers, and turn it off again if it is worse.
+
+In the WebRTC Camera card use `mode: webrtc`. `mse` adds seconds of delay and
+carries no microphone. The card scales the small picture up to its width; a
+narrower card, or `style: "video {max-width: 640px; margin: auto}"`, looks
+sharper than a full-width one.
 
 ### The bus guard
 
@@ -650,6 +701,15 @@ Two blueprints and a dashboard view are shipped. They are yours to change.
 
 Import a blueprint under **Settings > Automations > Blueprints > Import
 blueprint** with its GitHub address.
+
+## History across restarts
+
+The last 50 calls, the last 20 door presses, the times of the last ring and
+the last missed call, the timings of the last ring and the last picture of
+each entrance are kept in Home Assistant's storage. After a restart the
+sensors, the list of recent calls and the camera's still are there at once.
+No sound and nothing anybody said is kept there. The action
+`comelit_vip.clear_history` forgets it.
 
 ## Debugging
 

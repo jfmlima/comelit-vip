@@ -186,6 +186,40 @@ allows in that minute. `sensor.*_live_view_ends` holds the time it ends.
 `grab_video` also refuses within 30 s of the last grab; it arms, records with
 ffmpeg, and ends the session as soon as the clip is done.
 
+With the option Sound in the live view, the call of the switch is set up with
+sound: after the panel answered, audio request, voice status on, audio
+request, video request. `Viewing` then carries sound both ways, and speaking
+(section 7) uses this call. The sound ends with the call.
+
+### Video on its way to a viewer
+
+Logger `media`. `VideoGate` in `viper/h264.py`, then the relay.
+
+```mermaid
+flowchart TD
+    P["RTP packet on any handle of the call"] --> A{"audio payload type?"}
+    A -- yes --> AU["sound track, if the call has its sound open"]
+    A -- no --> S{"source locked?"}
+    S -- no --> K0{"starts a key frame?"}
+    K0 -- no --> D0["dropped, counted"]
+    K0 -- yes --> L["lock this source: handle and SSRC"]
+    S -- yes --> O{"same source?"}
+    O -- no --> D1["dropped: a second stream is not mixed in"]
+    O -- yes --> Q{"sequence number as expected?"}
+    L --> Q
+    Q -- no --> W["gap: wait for a key frame, ask for video again"]
+    Q -- yes --> G{"waiting for a key frame?"}
+    W --> G
+    G -- "yes, and this is none" --> D2["dropped until the next key frame"]
+    G -- "no, or this starts one" --> F["queue to the relay"]
+    F --> V{"viewer has had a key frame in this call?"}
+    V -- no --> KV{"starts a key frame?"}
+    KV -- no --> D3["not sent to this viewer yet"]
+    KV -- yes --> PS["parameter sets first, if the packet lacks them"]
+    PS --> OUT["sent, with the viewer's own sequence numbers and clock"]
+    V -- yes --> OUT
+```
+
 ## 6. Ring preview and clip
 
 Logger `media`. `hub._ring_preview`.
@@ -216,7 +250,9 @@ Logger `satellite`. The Assist satellite.
 ```mermaid
 stateDiagram-v2
     [*] --> Checking: announce, speak, quick reply
-    Checking --> Refused: nobody rings, a floor call, or unanswered and not allowed
+    Checking --> Refused: no ring and no live view, a floor call, or unanswered and not allowed
+    Checking --> LiveCall: no ring, the live view is up
+    LiveCall --> Rendering: its sound is open, or is opened now
     Checking --> Rendering: pipeline text-to-speech, or the sound given
     Rendering --> Converting: ffmpeg to A-law 8 kHz
     Converting --> Refused: conversion failed
@@ -224,6 +260,7 @@ stateDiagram-v2
     Converting --> Joining: ring already answered
     Answering --> Joining
     Joining --> Sending: call has its sound open
+    Converting --> Sending: on the live view's call
     Joining --> Refused: sound did not open in 6 s
     Sending --> Done: all frames sent, event spoken
     Sending --> Done: call ended, cut short
@@ -236,7 +273,7 @@ A conversation (`start_conversation`, `ask_question`) and the responder:
 ```mermaid
 stateDiagram-v2
     [*] --> Checking
-    Checking --> Refused: nobody rings
+    Checking --> Refused: nobody rings, also when a live view is up
     Checking --> Refused: unanswered ring and Responder mode off
     Checking --> Opening: conversation_active set, door refusals start
     Opening --> Listening: opening line said

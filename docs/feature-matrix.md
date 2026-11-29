@@ -89,7 +89,7 @@ is the one to use for reliable events.
 | Audio from the entrance | media request medium `0x18`, voice status `0x0070` flag 1, G.711 A-law RTP PT 8 | added | any | Only after an answer. A 6741W sends none before. |
 | Talk back | RTP PT 8, 160 bytes every 20 ms, in a TCP frame on the panel's media handle | added | any | ONVIF backchannel on the RTSP relay, as go2rtc uses it. Silence while idle. |
 | Speak and listen at the entrance | Assist satellite; A-law both ways | added | any | During a ring or its call only. Announce, conversation with the pipeline, quick replies. |
-| Sound on a call of our own | the answered-call order at call setup | not implemented | Kit | Documented as working on a 6741W. Left out: it opens the entrance's microphone without a ring. |
+| Sound on a call of our own | the answered-call order at call setup | added | Kit | With the Live view switch. Hear, talk, quick replies. Never a conversation of the satellite. |
 | Voice status padding (MSVF) | body padded to 4 bytes | added | any | A test pins the 16 byte frame. |
 | No empty DATA frame before the voice status (MSVF) | | added | any | The client never sends one. The fake panel refuses the voice status after one. |
 | ACK in the panel's own tag | ACK with the flipped connection id | added | any | Also for the keep-alive probe and for frames of a connection that is gone. |

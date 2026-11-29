@@ -55,6 +55,7 @@ from .const import (
     CONF_TRANSCRIPT_DAYS,
     CONF_TRANSCRIPTS,
     CONF_USER_SLOT,
+    CONF_VIDEO_HD,
     CONF_WEB_PORT,
     DEFAULT_CALL_BUDGET,
     DEFAULT_CONVERSATION_SECONDS,
@@ -374,6 +375,7 @@ class ComelitVipOptionsFlow(OptionsFlow):
                         unit_of_measurement="s",
                     )
                 ),
+                vol.Optional(CONF_VIDEO_HD, default=options.get(CONF_VIDEO_HD, False)): BooleanSelector(),
                 vol.Optional(CONF_LIVE_VIEW_SOUND, default=options.get(CONF_LIVE_VIEW_SOUND, True)): BooleanSelector(),
                 vol.Optional(CONF_CALL_BUDGET, default=options.get(CONF_CALL_BUDGET, DEFAULT_CALL_BUDGET)): NumberSelector(
                     NumberSelectorConfig(

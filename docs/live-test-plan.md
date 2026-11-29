@@ -181,3 +181,39 @@ With a second person at the entrance and you next to the wall monitor.
 4. Ring again and answer at the wall monitor within the delay. The responder
    must stay silent.
 5. Switch **Responder mode** off.
+
+## 11. New in 0.3.2
+
+### Sound in the live view
+
+1. Switch **Live view** on, with nobody ringing. Within a few seconds the
+   card plays the sound of the entrance. Note how long it takes.
+2. Switch the card's microphone on and speak. A second person at the
+   entrance says whether they hear you.
+3. Press a quick reply. It is heard at the entrance, and no error appears.
+4. Let the timeout run out. The sound stops with the picture.
+5. Diagnostics, `calls_of_our_own.recent[-1]`: `sound: true`, `audio_frames`
+   above zero, `first_audio_ms`. If `sound` is true and `audio_frames` is 0,
+   the panel did not open the sound on a call of ours: send the debug log of
+   `media` and a protocol trace of one attempt.
+6. Switch on again right after a live view with sound. A panel is reported to
+   need about 20 s. If the call fails, the bus guard trips; wait and note it.
+
+### Picture quality
+
+1. Live view on for 20 s, watching the card.
+2. Diagnostics, `calls_of_our_own.recent[-1].video`. Send the whole block.
+   - `sequence_gaps` and `dropped_until_key_frame` above zero: loss.
+   - `packets_of_other_streams` above zero: the panel sent two streams, and
+     that was the rubble.
+   - all zero, and the picture still blocky: the source, or the player. Then
+     note `width`, `height`, `fields`, `kbps`.
+3. Optional: turn on **Ask for the larger picture**, repeat, compare, and turn
+   it off again if it is worse.
+
+### History and volume
+
+1. Ring, wait for the end, restart Home Assistant. The sensors and the camera
+   still show the ring.
+2. Move the volume slider to 150 % and to 50 % and press a quick reply each
+   time during a ring or a live view.

@@ -78,6 +78,9 @@ CONF_LIVE_VIEW_SECONDS: Final = "live_view_seconds"
 # Open the sound when the Live view switch calls the entrance: hear it, and
 # talk. Only that switch does; a snapshot or a grab stays silent.
 CONF_LIVE_VIEW_SOUND: Final = "live_view_sound"
+# Ask the panel for its larger picture. What a panel sends then is its own
+# matter; a 6741W is reported to send 640x240 fields. Off until tried.
+CONF_VIDEO_HD: Final = "video_hd"
 DEFAULT_LIVE_VIEW_SECONDS: Final = 30
 MIN_LIVE_VIEW_SECONDS: Final = 10
 MAX_LIVE_VIEW_SECONDS: Final = 120

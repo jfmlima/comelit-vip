@@ -48,6 +48,7 @@ from .const import (
     CONF_TRACE_MINUTES,
     CONF_TRANSCRIPT_DAYS,
     CONF_TRANSCRIPTS,
+    CONF_VIDEO_HD,
     CONF_WEB_PORT,
     DEFAULT_CALL_BUDGET,
     DEFAULT_CONVERSATION_SECONDS,
@@ -238,6 +239,7 @@ def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
     hub.preview_on_ring = entry.options.get(CONF_PREVIEW_ON_RING, True)
     hub.prearm_ring = hub.preview_on_ring
     hub.preview_clip_seconds = float(entry.options.get(CONF_PREVIEW_CLIP_SECONDS, DEFAULT_PREVIEW_CLIP_SECONDS))
+    hub.video_hd = entry.options.get(CONF_VIDEO_HD, False)
     hub.live_view_sound = entry.options.get(CONF_LIVE_VIEW_SOUND, True)
     hub.live_view = entry.options.get(CONF_LIVE_VIEW, False)
     default_timeout = float(entry.options.get(CONF_LIVE_VIEW_SECONDS, DEFAULT_LIVE_VIEW_SECONDS))

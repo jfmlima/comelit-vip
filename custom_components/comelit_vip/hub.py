@@ -209,6 +209,7 @@ class ComelitVipHub:
         self._live_hold = False
         self._armed_sound = False
         self.live_view_sound = True
+        self.video_hd = False
         self.live_sessions = 0
         self.live_seconds = 0.0
         self.live_log: deque[dict] = deque(maxlen=20)
@@ -1288,6 +1289,7 @@ class ComelitVipHub:
                 "media_arrived_on": sorted(call.media_handles),
                 "panel_audio_handle": call.tx_handle,
                 "joined_a_ring": call.inbound is not None,
+                "video": call.video_report(),
                 "sound_open": call.voice,
                 "talk_back_frames_sent": call.talk_sent,
                 "talk_back_bytes_received": call.talk_received,
@@ -1956,7 +1958,7 @@ class ComelitVipHub:
         async with self._ring_lock:
             ring = self._ring_for(target)
             if ring is not None:
-                call = VideoCall(self.session, target, logger=_MEDIA, inbound=ring)
+                call = VideoCall(self.session, target, logger=_MEDIA, inbound=ring, hd=self.video_hd)
                 call.on_audio = self._on_call_audio
                 self.last_call = call
                 call.on_close = lambda: self._ring_view_closed(ring)
@@ -1967,7 +1969,7 @@ class ComelitVipHub:
         by, self._armed_until = self._armed_by, 0.0
         if self.session.calls_active:
             raise RelayClosedError("a call is in progress")
-        call = VideoCall(self.session, target, logger=_MEDIA, sound=self._armed_sound)
+        call = VideoCall(self.session, target, logger=_MEDIA, sound=self._armed_sound, hd=self.video_hd)
         call.on_audio = self._on_call_audio
         self.last_call = call
         call.on_close = self._live_ended
@@ -2027,6 +2029,7 @@ class ComelitVipHub:
                 "seconds": seconds,
                 "ended_by": reason,
                 "video_frames": call.frames if call is not None else 0,
+                "video": call.video_report() if call is not None else {},
                 "sound": bool(call is not None and call.voice),
                 "audio_frames": call.audio_frames if call is not None else 0,
                 "first_audio_ms": round((call.first_audio_at - live["started"]) * 1000)

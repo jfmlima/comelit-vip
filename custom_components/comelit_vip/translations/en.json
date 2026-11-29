@@ -72,7 +72,8 @@
           "log_subsystems": "Parts the log level applies to (none: all)",
           "trace_minutes": "Protocol trace switches itself off after",
           "trace_file": "Protocol trace also to a file",
-          "live_view_sound": "Sound in the live view"
+          "live_view_sound": "Sound in the live view",
+          "video_hd": "Ask for the larger picture (experimental)"
         },
         "data_description": {
           "expose_stream": "Off, only Home Assistant can open the stream. On, any device on the network can, and each open stream holds a call on the panel, during which the wall monitor cannot be used.",
@@ -95,7 +96,8 @@
           "log_subsystems": "The select Log level sets the level of these parts. The others stay at info.",
           "trace_minutes": "Minutes.",
           "trace_file": "Under comelit_vip in the configuration folder, at most three files of 10 MB.",
-          "live_view_sound": "On: the switch Live view opens the sound with the call. You hear the entrance, and the microphone of the card, quick replies and announcements are heard there. Off: the switch gives a picture only. A snapshot or a grabbed video is always silent."
+          "live_view_sound": "On: the switch Live view opens the sound with the call. You hear the entrance, and the microphone of the card, quick replies and announcements are heard there. Off: the switch gives a picture only. A snapshot or a grabbed video is always silent.",
+          "video_hd": "Asks the panel for 800x480 at a higher bit rate instead of 320x240. What it sends then is up to the panel; a 6741W is reported to send 640x240 fields, which look squashed. Look at the video numbers in the diagnostics after a call."
         }
       }
     },

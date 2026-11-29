@@ -36,6 +36,29 @@ Tested against the fake panel. Not yet tested against a real one.
 - The option **Volume of spoken text and sounds** goes from 0 to 200 %. A
   value above 200 from 0.3.0 is read as 200.
 
+### Fixed, picture quality
+
+- Video of two sources was mixed into one stream. The call takes video on any
+  channel since 0.2.0; if a panel sends two streams, they were interleaved,
+  which shows as blocks and smears. One source is shown now.
+- A viewer that joined a running call got video from the middle of a group of
+  pictures. Every viewer now starts at a key frame, with the parameter sets
+  in front.
+- After a missing or reordered packet the rest of the group was passed on,
+  and the renumbering for each viewer hid the gap from the decoder. It is
+  held back until the next key frame now.
+- Video thrown away by a full queue left a hole nobody saw. It closes the
+  stream until the next key frame and is counted.
+
+### Added, picture quality
+
+- Per call: picture size, profile, fields or frames, frames per second, bit
+  rate, key frame interval, gaps, packets held back, other streams. In the
+  diagnostics and in a debug line of the logger `media`.
+- The video request is sent again when a viewer joins and after a loss, to
+  get a key frame sooner.
+- Option **Ask for the larger picture**, off and experimental.
+
 ### Unchanged on purpose
 
 - A conversation of the satellite, and with it the responder, needs a ring.

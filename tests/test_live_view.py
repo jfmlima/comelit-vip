@@ -88,6 +88,8 @@ class _Viewer:
         self.playing = True
         self.gone = False
         self.backed_up = False
+        self.needs_key = False
+        self.generation = -1
         self.writer = self
 
     def rtp_frame(self, packet, generation):

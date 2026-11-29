@@ -27,6 +27,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 
 from .call import VideoCall
+from .h264 import NAL_IDR, nal_units, starts_key_frame
 from .rtp import NAL_PPS, NAL_SPS, RtpPacket, parse_rtp_packet
 from .tasks import end_task
 
@@ -167,6 +168,8 @@ class _Client:
         self.audio_offset: int | None = None
         self.audio_last = 0
         self.audio_generation = -1
+        # A viewer gets video from a key frame on; what comes before one cannot be decoded.
+        self.needs_key = True
 
     @property
     def local(self) -> bool:
@@ -278,6 +281,7 @@ class RtspRelay:
         # one that joins a ring holds nothing the ring does not hold already.
         self.guard_exempt: Callable[[str], bool] | None = None
         self.talk_packets = 0
+        self.waiting_for_key = 0  # video packets not sent to a viewer that had no key frame yet
         # Somebody uses the call without an RTSP connection, for example to say something.
         self.holds = 0
 
@@ -525,6 +529,12 @@ class RtspRelay:
                 continue
             try:
                 if packet.payload_type != AUDIO_PAYLOAD_TYPE:
+                    if client.needs_key or client.generation != self._generation:
+                        if not starts_key_frame(packet.payload):
+                            self.waiting_for_key += 1
+                            continue
+                        client.needs_key = False
+                        self._send_parameter_sets(client, packet)
                     client.writer.write(client.rtp_frame(packet, self._generation))
                 elif client.audio_channel is not None:
                     client.writer.write(client.audio_frame(packet, self._generation))
@@ -533,15 +543,23 @@ class RtspRelay:
         for client in dead:
             self._drop(client)
 
-    def _remember_parameter_sets(self, target: str, packet: RtpPacket) -> None:
-        payload = packet.payload
-        if not payload:
+    def _send_parameter_sets(self, client: _Client, packet: RtpPacket) -> None:
+        """Give a viewer that starts at an IDR picture the parameter sets first, if the picture does not bring them."""
+        kinds = {kind for kind, _first, _unit in nal_units(packet.payload)}
+        episode = self._live()
+        if NAL_IDR not in kinds or NAL_SPS in kinds or episode is None:
             return
-        kind = payload[0] & 0x1F
-        if kind == NAL_SPS:
-            self._sps[target] = payload
-        elif kind == NAL_PPS:
-            self._pps[target] = payload
+        for unit in (self._sps.get(episode.target), self._pps.get(episode.target)):
+            if unit:
+                parameters = RtpPacket(False, packet.payload_type, 0, packet.timestamp, packet.ssrc, unit)
+                client.writer.write(client.rtp_frame(parameters, self._generation))
+
+    def _remember_parameter_sets(self, target: str, packet: RtpPacket) -> None:
+        for kind, first, unit in nal_units(packet.payload):
+            if kind == NAL_SPS and first:
+                self._sps[target] = unit
+            elif kind == NAL_PPS and first:
+                self._pps[target] = unit
 
     # ------------------------------------------------------------------ RTSP
     def _sdp(self, target: str, backchannel: bool = False, audio: bool | None = None) -> str:
@@ -767,6 +785,12 @@ class RtspRelay:
             if not await self._try_call(writer, cseq, target):
                 return
             client.playing = True
+            client.needs_key = True
+            # A viewer that joins a running call waits for a key frame; ask for one.
+            episode = self._live()
+            ask = getattr(episode.call, "request_key_frame", None) if episode is not None and episode.call else None
+            if ask is not None:
+                ask()
             await self._reply(
                 writer,
                 200,

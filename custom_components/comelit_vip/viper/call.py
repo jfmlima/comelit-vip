@@ -48,6 +48,7 @@ from .ctp import (
     encode_logaddr,
     parse_media_request,
 )
+from .h264 import VideoGate
 from .rtp import RtpPacket, build_rtp_packet, parse_rtp_packet
 from .session import CtpConnection, ViperError, ViperSession, ViperTimeoutError
 from .tasks import end_task
@@ -118,6 +119,9 @@ class VideoCall:
         # the talk key after a self activation does on a monitor.
         self.sound = sound
         self.done = asyncio.Event()  # set when the call is closed
+        # Passes on one decodable video stream; closed after a loss until the next key frame.
+        self.gate = VideoGate(self.request_key_frame, logger or _LOGGER)
+        self._key_asked = 0.0
         # Whether the sound is open. Only ever on a call that was answered.
         self.voice = False
         self.talk_received = 0
@@ -126,6 +130,7 @@ class VideoCall:
         self._speech = bytearray()
         self._talker: asyncio.Task | None = None
         self._audio_offered = 0
+        self.queue_drops = 0
         # Loop times, for the timeline of a ring.
         self.first_video_at: float | None = None
         self.first_audio_at: float | None = None
@@ -404,13 +409,19 @@ class VideoCall:
             if self.on_audio is not None:
                 self.on_audio(packet.payload)
         else:
+            if not self.gate.accept(packet, handle, self._last_media):
+                return
             self.frames += 1
             self.pictures += packet.marker
             if self.first_video_at is None:
                 self.first_video_at = self._last_media
         if self._video_q.full():
+            # Nobody reads fast enough. What is thrown away leaves a hole, so
+            # the stream is closed until the next key frame.
             with contextlib.suppress(asyncio.QueueEmpty):
                 self._video_q.get_nowait()
+            self.queue_drops += 1
+            self.gate.resync()
         with contextlib.suppress(asyncio.QueueFull):
             self._video_q.put_nowait(packet)
 
@@ -444,6 +455,26 @@ class VideoCall:
             _VIDEO_OFFER + struct.pack("<H", self.video_handle) + _video_settings(self.resolution, self.bitrate),
             FLAG_DATA,
         )
+
+    def request_key_frame(self) -> None:
+        """Ask the panel for video again, which has been seen to bring a key frame sooner. At most once a second.
+
+        The protocol has no request for a key frame as such. Called when a
+        viewer joins and when the stream has to wait for one after a loss.
+        """
+        try:
+            now = asyncio.get_running_loop().time()
+        except RuntimeError:
+            return
+        if self._closed or self.conn is None or self.video_handle is None or now - self._key_asked < 1.0:
+            return
+        self._key_asked = now
+        task = asyncio.create_task(self._request_video(), name="comelit_vip.call_key")
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+
+    def video_report(self) -> dict:
+        """Return what this call's video was like."""
+        return {**self.gate.report(self._last_media or 0.0), "queue_drops": self.queue_drops}
 
     async def _refresh_video(self) -> None:
         """Repeat the video request before the panel's media lease runs out."""
@@ -524,6 +555,8 @@ class VideoCall:
             self._pending_handles = handles
             self._signal_end()
             self.done.set()
+            if self.gate.packets:
+                self.log.debug("video of the call to %s: %s", self.target, self.video_report())
             if self.on_close is not None:
                 self.on_close()
         for task in (self._watcher, self._media_watcher, self._refresher, self._talker):
