@@ -43,6 +43,21 @@ SPEAK_MAX_SECONDS: Final = 30
 CONF_CONVERSATION_SECONDS: Final = "conversation_seconds"
 DEFAULT_CONVERSATION_SECONDS: Final = 60
 MAX_CONVERSATION_SECONDS: Final = 85  # the panel ends a call about 90 s after the sound opened
+# Responder: the satellite talks with a visitor by itself. Off unless the switch is on.
+# Transcripts and speaker identification are opt-in each, and off by default.
+CONF_TRANSCRIPTS: Final = "transcripts"
+CONF_TRANSCRIPT_DAYS: Final = "transcript_days"
+DEFAULT_TRANSCRIPT_DAYS: Final = 30
+CONF_SPEAKER_ID_URL: Final = "speaker_id_url"
+TRANSCRIPT_DIRNAME: Final = "transcripts"
+SPEAKER_SAMPLE_SECONDS: Final = 8  # of a visitor's first words, kept in memory for the comparison only
+EVENT_TRANSCRIPT: Final = "conversation_transcript"
+EVENT_SPEAKER: Final = "speaker_identified"
+SERVICE_RING_ACTION: Final = "ring_action"
+SERVICE_NOTE_VISITOR: Final = "note_visitor"
+SERVICE_ENROLL_VOICE: Final = "enroll_voice"
+SERVICE_DELETE_VOICES: Final = "delete_voices"
+SERVICE_DELETE_TRANSCRIPTS: Final = "delete_transcripts"
 SERVICE_ANSWER: Final = "answer"
 SERVICE_HANGUP: Final = "hangup"
 SERVICE_SPEAK: Final = "speak"

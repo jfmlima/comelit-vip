@@ -185,6 +185,11 @@
       "satellite": {
         "name": "Posto esterno"
       }
+    },
+    "switch": {
+      "responder_mode": {
+        "name": "Risponditore"
+      }
     }
   },
   "selector": {

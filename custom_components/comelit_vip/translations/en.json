@@ -65,7 +65,10 @@
           "quick_replies": "Quick replies, one per line",
           "speak_auto_answer": "Saying something answers the ring",
           "talk_gain": "Volume of spoken text and sounds",
-          "conversation_seconds": "Longest conversation of the satellite in seconds"
+          "conversation_seconds": "Longest conversation of the satellite in seconds",
+          "transcripts": "Keep transcripts of the satellite's conversations",
+          "transcript_days": "Days to keep transcripts",
+          "speaker_id_url": "Speaker identification service (experimental, local only)"
         },
         "data_description": {
           "expose_stream": "Off, only Home Assistant can open the stream. On, any device on the network can, and each open stream holds a call on the panel, during which the wall monitor cannot be used.",
@@ -81,9 +84,15 @@
           "quick_replies": "Each line becomes a button and can be said at the entrance during a ring. At most eight.",
           "speak_auto_answer": "On: a quick reply or the speak action during an unanswered ring answers it first, then speaks. The other stations stop ringing. Off: they are refused until the ring was answered.",
           "talk_gain": "100 leaves the sound as it is. It does not change the microphone of a live conversation.",
-          "conversation_seconds": "A conversation between the Assist satellite and a visitor ends after this time."
+          "conversation_seconds": "A conversation between the Assist satellite and a visitor ends after this time.",
+          "transcripts": "Off: nothing a visitor said is written down. On: each conversation of the Assist satellite is saved as text in the clip folder under transcripts. Calls you take yourself are never transcribed. A visitor's words are personal data; at a shared entrance you are responsible for telling people.",
+          "transcript_days": "Older transcripts are deleted.",
+          "speaker_id_url": "Empty: off. The address of a service on your own network that compares a visitor's voice with enrolled ones. Voice prints are biometric data. Enroll only people who agreed."
         }
       }
+    },
+    "error": {
+      "not_local": "The speaker identification service has to be on the local network."
     }
   },
   "entity": {
@@ -184,6 +193,11 @@
     "assist_satellite": {
       "satellite": {
         "name": "Entrance"
+      }
+    },
+    "switch": {
+      "responder_mode": {
+        "name": "Responder mode"
       }
     }
   },
@@ -293,6 +307,112 @@
         "reply": {
           "name": "Reply",
           "description": "Its number, from 1, or its exact text."
+        }
+      }
+    },
+    "ring_action": {
+      "name": "Ring action",
+      "description": "Does one thing for one ring, once: for the buttons of a notification. An id of an earlier ring, or a second use, does nothing.",
+      "fields": {
+        "device_id": {
+          "name": "Intercom",
+          "description": "The intercom, if there is more than one."
+        },
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The intercom's config entry, instead of the device."
+        },
+        "ring_id": {
+          "name": "Ring id",
+          "description": "The ring_id of the ring event."
+        },
+        "action": {
+          "name": "Action",
+          "description": "answer, hangup, open_door or quick_reply."
+        },
+        "reply": {
+          "name": "Reply",
+          "description": "For quick_reply: its number or text."
+        }
+      }
+    },
+    "note_visitor": {
+      "name": "Note visitor",
+      "description": "Records what an automation found out about who rings, for the transcript and the responder.",
+      "fields": {
+        "device_id": {
+          "name": "Intercom",
+          "description": "The intercom, if there is more than one."
+        },
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The intercom's config entry, instead of the device."
+        },
+        "category": {
+          "name": "Category",
+          "description": "For example parcel delivery."
+        },
+        "note": {
+          "name": "Note",
+          "description": "Anything else."
+        }
+      }
+    },
+    "enroll_voice": {
+      "name": "Enroll voice",
+      "description": "Adds a voice sample of a consenting person to the local speaker identification service.",
+      "fields": {
+        "device_id": {
+          "name": "Intercom",
+          "description": "The intercom, if there is more than one."
+        },
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The intercom's config entry, instead of the device."
+        },
+        "name": {
+          "name": "Name",
+          "description": "Whose voice it is."
+        },
+        "file": {
+          "name": "File",
+          "description": "A sound file in a media folder."
+        },
+        "record_seconds": {
+          "name": "Record seconds",
+          "description": "Instead of a file: record this long from the answered call that is up now."
+        }
+      }
+    },
+    "delete_voices": {
+      "name": "Delete voices",
+      "description": "Deletes one enrolled voice print, or all of them.",
+      "fields": {
+        "device_id": {
+          "name": "Intercom",
+          "description": "The intercom, if there is more than one."
+        },
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The intercom's config entry, instead of the device."
+        },
+        "name": {
+          "name": "Name",
+          "description": "Empty: all."
+        }
+      }
+    },
+    "delete_transcripts": {
+      "name": "Delete transcripts",
+      "description": "Deletes every stored transcript.",
+      "fields": {
+        "device_id": {
+          "name": "Intercom",
+          "description": "The intercom, if there is more than one."
+        },
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The intercom's config entry, instead of the device."
         }
       }
     }

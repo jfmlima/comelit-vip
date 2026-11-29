@@ -6,6 +6,21 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
 ### Added
 
+- Responder mode. A switch, off by default, that lets the Assist satellite
+  answer a ring for a conversation. While the satellite converses, door and
+  actuator commands are refused unless a person pressed the button in Home
+  Assistant.
+- Transcripts of the satellite's conversations, opt-in, with retention and a
+  delete action. Bus event `conversation_transcript`.
+- Speaker identification, experimental and opt-in: an interface, a backend
+  for a local HTTP service, a reference service in `contrib/speaker-id`, and
+  the actions `enroll_voice` and `delete_voices`. Bus event
+  `speaker_identified`.
+- `comelit_vip.ring_action`: one action for one ring, once, for notification
+  buttons. Ring events carry `ring_id` and `seconds_since_last_ring`.
+- `comelit_vip.note_visitor`, for what an automation found out about who
+  rings.
+
 - The entrance panel is an Assist satellite. `assist_satellite.announce`,
   `start_conversation` and `ask_question` work inside the call of a ring. The
   pipeline select decides speech-to-text, agent and voice. The visitor's

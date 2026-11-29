@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Awaitable, Callable
 
@@ -13,6 +14,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady,
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
     CONF_CALL_BUDGET,
@@ -35,8 +37,11 @@ from .const import (
     CONF_RTSP_PORT,
     CONF_SNAPSHOT_ON_RING,
     CONF_SPEAK_AUTO_ANSWER,
+    CONF_SPEAKER_ID_URL,
     CONF_TALK_GAIN,
     CONF_TOKEN,
+    CONF_TRANSCRIPT_DAYS,
+    CONF_TRANSCRIPTS,
     CONF_WEB_PORT,
     DEFAULT_CALL_BUDGET,
     DEFAULT_CONVERSATION_SECONDS,
@@ -47,6 +52,7 @@ from .const import (
     DEFAULT_RECORD_SECONDS,
     DEFAULT_RTSP_PORT,
     DEFAULT_TALK_GAIN,
+    DEFAULT_TRANSCRIPT_DAYS,
     DEFAULT_WEB_PORT,
     DOMAIN,
     GRAB_MAX_SECONDS,
@@ -55,13 +61,21 @@ from .const import (
     MODE_AUTO,
     PROBE_INTERVAL,
     SERVICE_ANSWER,
+    SERVICE_DELETE_TRANSCRIPTS,
+    SERVICE_DELETE_VOICES,
+    SERVICE_ENROLL_VOICE,
     SERVICE_GRAB_VIDEO,
     SERVICE_HANGUP,
+    SERVICE_NOTE_VISITOR,
     SERVICE_QUICK_REPLY,
+    SERVICE_RING_ACTION,
     SERVICE_SPEAK,
 )
 from .hub import ComelitVipHub, default_record_path
+from .speaker_id import HttpSpeakerId
 from .viper.session import ViperAuthError, ViperError
+
+_LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [
     Platform.ASSIST_SATELLITE,
@@ -71,6 +85,7 @@ PLATFORMS: list[Platform] = [
     Platform.EVENT,
     Platform.SELECT,
     Platform.SENSOR,
+    Platform.SWITCH,
 ]
 
 _MAC_RE = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", re.IGNORECASE)
@@ -193,6 +208,14 @@ def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
     hub.reconnect_option = float(reconnect) if reconnect else None
     hub.probe_interval = float(entry.options.get(CONF_PROBE_INTERVAL, PROBE_INTERVAL))
     hub.quick_replies = quick_replies(entry)
+    hub.transcripts = entry.options.get(CONF_TRANSCRIPTS, False)
+    hub.transcript_days = int(entry.options.get(CONF_TRANSCRIPT_DAYS, DEFAULT_TRANSCRIPT_DAYS))
+    url = (entry.options.get(CONF_SPEAKER_ID_URL) or "").strip()
+    try:
+        hub.speaker_id = HttpSpeakerId(async_get_clientsession(hub.hass), url) if url else None
+    except ViperError as err:
+        _LOGGER.error("speaker identification stays off: %s", err)
+        hub.speaker_id = None
     hub.conversation_max_seconds = float(entry.options.get(CONF_CONVERSATION_SECONDS, DEFAULT_CONVERSATION_SECONDS))
     hub.speak_auto_answer = entry.options.get(CONF_SPEAK_AUTO_ANSWER, True)
     hub.talk_gain = int(entry.options.get(CONF_TALK_GAIN, DEFAULT_TALK_GAIN))
@@ -268,6 +291,54 @@ def _register_services(hass: HomeAssistant) -> None:
     async def _quick_reply(hub: ComelitVipHub, call: ServiceCall, by: str) -> dict:
         return await hub.async_quick_reply(call.data["reply"], by=by)
 
+    async def _ring_action(hub: ComelitVipHub, call: ServiceCall, by: str) -> dict | None:
+        return await hub.async_ring_action(
+            call.data["ring_id"], call.data["action"], reply=call.data.get("reply"), by_user=bool(call.context.user_id)
+        )
+
+    async def _note_visitor(hub: ComelitVipHub, call: ServiceCall, by: str) -> None:
+        hub.note_visitor(category=call.data.get("category"), note=call.data.get("note"))
+
+    async def _enroll(hub: ComelitVipHub, call: ServiceCall, by: str) -> dict:
+        return await hub.async_enroll_voice(
+            call.data["name"], file=call.data.get("file"), record_seconds=call.data.get("record_seconds", 0)
+        )
+
+    async def _delete_voices(hub: ComelitVipHub, call: ServiceCall, by: str) -> None:
+        await hub.async_delete_voices(call.data.get("name"))
+
+    async def _delete_transcripts(hub: ComelitVipHub, call: ServiceCall, by: str) -> dict:
+        return {"deleted": await hub.async_delete_transcripts()}
+
+    _action(
+        SERVICE_RING_ACTION,
+        TARGET_SCHEMA.extend(
+            {
+                vol.Required("ring_id"): cv.string,
+                vol.Required("action"): vol.In(["answer", "hangup", "open_door", "quick_reply"]),
+                vol.Optional("reply"): vol.Any(cv.positive_int, cv.string),
+            }
+        ),
+        _ring_action,
+    )
+    _action(
+        SERVICE_NOTE_VISITOR,
+        TARGET_SCHEMA.extend({vol.Optional("category"): cv.string, vol.Optional("note"): cv.string}),
+        _note_visitor,
+    )
+    _action(
+        SERVICE_ENROLL_VOICE,
+        TARGET_SCHEMA.extend(
+            {
+                vol.Required("name"): cv.string,
+                vol.Exclusive("file", "source"): cv.string,
+                vol.Exclusive("record_seconds", "source"): vol.All(vol.Coerce(float), vol.Range(min=2, max=30)),
+            }
+        ),
+        _enroll,
+    )
+    _action(SERVICE_DELETE_VOICES, TARGET_SCHEMA.extend({vol.Optional("name"): cv.string}), _delete_voices)
+    _action(SERVICE_DELETE_TRANSCRIPTS, TARGET_SCHEMA, _delete_transcripts)
     _action(SERVICE_ANSWER, TARGET_SCHEMA, _answer)
     _action(SERVICE_HANGUP, TARGET_SCHEMA, _hangup)
     _action(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 import voluptuous as vol
@@ -43,8 +44,11 @@ from .const import (
     CONF_RTSP_PORT,
     CONF_SNAPSHOT_ON_RING,
     CONF_SPEAK_AUTO_ANSWER,
+    CONF_SPEAKER_ID_URL,
     CONF_TALK_GAIN,
     CONF_TOKEN,
+    CONF_TRANSCRIPT_DAYS,
+    CONF_TRANSCRIPTS,
     CONF_USER_SLOT,
     CONF_WEB_PORT,
     DEFAULT_CALL_BUDGET,
@@ -56,6 +60,7 @@ from .const import (
     DEFAULT_RECORD_SECONDS,
     DEFAULT_RTSP_PORT,
     DEFAULT_TALK_GAIN,
+    DEFAULT_TRANSCRIPT_DAYS,
     DEFAULT_WEB_PASSWORD,
     DEFAULT_WEB_PORT,
     DOMAIN,
@@ -77,6 +82,7 @@ from .const import (
     PROBE_INTERVAL,
 )
 from .hub import default_record_path
+from .speaker_id import require_local
 from .viper import PanelUser, PanelWebClient, ViperSession, async_discover
 from .viper.session import ViperAuthError, ViperError
 from .viper.web import PanelWebAuthError, PanelWebError
@@ -257,6 +263,14 @@ class ComelitVipOptionsFlow(OptionsFlow):
             user_input[CONF_PROBE_INTERVAL] = int(user_input[CONF_PROBE_INTERVAL])
             user_input[CONF_CALL_BUDGET] = int(user_input[CONF_CALL_BUDGET])
             user_input[CONF_TALK_GAIN] = int(user_input[CONF_TALK_GAIN])
+            user_input[CONF_TRANSCRIPT_DAYS] = int(user_input[CONF_TRANSCRIPT_DAYS])
+            if url := (user_input.get(CONF_SPEAKER_ID_URL) or "").strip():
+                try:
+                    require_local(url)
+                except ViperError:
+                    return self.async_show_form(
+                        step_id="init", data_schema=self._schema(user_input), errors={CONF_SPEAKER_ID_URL: "not_local"}
+                    )
             user_input[CONF_CONVERSATION_SECONDS] = int(user_input[CONF_CONVERSATION_SECONDS])
             user_input.setdefault(CONF_QUICK_REPLIES, "")  # emptied on purpose: no quick replies
             user_input[CONF_PREVIEW_CLIP_SECONDS] = int(user_input[CONF_PREVIEW_CLIP_SECONDS])
@@ -269,8 +283,11 @@ class ComelitVipOptionsFlow(OptionsFlow):
                     user_input[key] = int(user_input[key])
             return self.async_create_entry(data=user_input)
 
-        options = self.config_entry.options
-        schema = vol.Schema(
+        return self.async_show_form(step_id="init", data_schema=self._schema(self.config_entry.options))
+
+    def _schema(self, options: Mapping[str, Any]) -> vol.Schema:
+        """Build the form, filled from ``options``."""
+        return vol.Schema(
             {
                 vol.Optional(CONF_RTSP_PORT, default=options.get(CONF_RTSP_PORT, DEFAULT_RTSP_PORT)): NumberSelector(
                     NumberSelectorConfig(min=1024, max=65535, step=1, mode=NumberSelectorMode.BOX)
@@ -296,6 +313,13 @@ class ComelitVipOptionsFlow(OptionsFlow):
                         min=10, max=MAX_CONVERSATION_SECONDS, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="s"
                     )
                 ),
+                vol.Optional(CONF_TRANSCRIPTS, default=options.get(CONF_TRANSCRIPTS, False)): BooleanSelector(),
+                vol.Optional(
+                    CONF_TRANSCRIPT_DAYS, default=options.get(CONF_TRANSCRIPT_DAYS, DEFAULT_TRANSCRIPT_DAYS)
+                ): NumberSelector(NumberSelectorConfig(min=1, max=365, step=1, mode=NumberSelectorMode.BOX)),
+                vol.Optional(
+                    CONF_SPEAKER_ID_URL, description={"suggested_value": options.get(CONF_SPEAKER_ID_URL, "")}
+                ): TextSelector(),
                 vol.Optional(CONF_SPEAK_AUTO_ANSWER, default=options.get(CONF_SPEAK_AUTO_ANSWER, True)): BooleanSelector(),
                 vol.Optional(CONF_TALK_GAIN, default=options.get(CONF_TALK_GAIN, DEFAULT_TALK_GAIN)): NumberSelector(
                     NumberSelectorConfig(min=10, max=400, step=5, mode=NumberSelectorMode.SLIDER, unit_of_measurement="%")
@@ -371,4 +395,3 @@ class ComelitVipOptionsFlow(OptionsFlow):
                 ),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import secrets
 from collections import deque
 from collections.abc import Callable, Coroutine, Sequence
 from datetime import UTC, datetime
@@ -34,6 +35,7 @@ from .const import (
     DEFAULT_RECORD_DIRNAME,
     DEFAULT_RECORD_SECONDS,
     DEFAULT_TALK_GAIN,
+    DEFAULT_TRANSCRIPT_DAYS,
     DEFAULT_WEB_PORT,
     DOMAIN,
     EVENT_ANSWERED,
@@ -46,7 +48,9 @@ from .const import (
     EVENT_PANEL_WOKE,
     EVENT_RING,
     EVENT_RING_PREVIEW,
+    EVENT_SPEAKER,
     EVENT_SPOKEN,
+    EVENT_TRANSCRIPT,
     EVENT_VIDEO_GRABBED,
     GRAB_INTERVAL,
     GRAB_MAX_SECONDS,
@@ -70,6 +74,7 @@ from .const import (
     STABLE_CONNECTION,
     STORM_COUNT,
     STORM_WINDOW,
+    TRANSCRIPT_DIRNAME,
     WATCHDOG_INTERVAL,
     reconnect_delay,
 )
@@ -217,6 +222,17 @@ class ComelitVipHub:
         self.quick_replies: list[str] = list(DEFAULT_QUICK_REPLIES)
         self.satellite: Any = None  # the Assist satellite entity, once it is added
         self.last_said: dict = {}
+        # Responder: the switch that lets the satellite answer a ring for a conversation.
+        self.responder_mode = False
+        self.transcripts = False
+        self.transcript_days = DEFAULT_TRANSCRIPT_DAYS
+        self.speaker_id: Any = None  # a SpeakerId backend, if one is configured
+        # What is known about who rings now: from an automation (category, note) and from the voice.
+        self.visitor: dict = {}
+        self.ring_id = ""
+        self._conversation_started = self.now()
+        self._ring_actions_used: set[tuple] = set()
+        self._previous_ring_at: float | None = None
         self.conversation_active = False
         self.conversation_max_seconds: float = DEFAULT_CONVERSATION_SECONDS
         # Takes the entrance's sound of an answered call, A-law, while somebody listens.
@@ -775,6 +791,14 @@ class ComelitVipHub:
             "timestamp": event.received_at.isoformat(),
             "late": late,
         }
+        if entrance:
+            now = self.hass.loop.time()
+            data["seconds_since_last_ring"] = None if self._previous_ring_at is None else round(now - self._previous_ring_at)
+            self._previous_ring_at = now
+            self.ring_id = secrets.token_hex(4)
+            self._ring_actions_used.clear()
+            self.visitor = {}
+            data["ring_id"] = self.ring_id
         if event.tag:
             data["kind"] = event.tag.decode("ascii", "replace")
         if entrance and self.config is not None:
@@ -880,6 +904,11 @@ class ComelitVipHub:
         except ValueError:
             return None
 
+    def media_source_id(self, path: str | Path | None) -> str | None:
+        """Return the media source id of a file in the local media folder, as an AI task takes an attachment."""
+        url = self.media_url(path)
+        return None if url is None else "media-source://media_source/local/" + url.removeprefix("/media/local/")
+
     async def _ring_preview(self, event: RingEvent) -> None:
         """Join the ring without answering; keep its first picture and, if wanted, a short clip.
 
@@ -914,7 +943,7 @@ class ComelitVipHub:
             args += ["-movflags", "+faststart", "-y", str(clip)]
         timeout = (self.preview_clip_seconds if clip is not None else 0) + SNAPSHOT_TIMEOUT
         ffmpeg = self._spawn(self._run_ffmpeg(args, timeout=timeout, capture=False), "comelit_vip.preview")
-        base = {"type": EVENT_RING_PREVIEW, "entrance": target, "origin": event.origin}
+        base = {"type": EVENT_RING_PREVIEW, "entrance": target, "origin": event.origin, "ring_id": self.ring_id}
         try:
             still = b""
             while not still:
@@ -937,6 +966,7 @@ class ComelitVipHub:
                         "stage": "picture",
                         "snapshot": str(picture),
                         "snapshot_url": self.media_url(picture),
+                        "snapshot_media_id": self.media_source_id(picture),
                         "first_frame_ms": self.ring_timing.get("first_frame_ms"),
                         "snapshot_ms": self.ring_timing["snapshot_ms"],
                     }
@@ -1126,7 +1156,7 @@ class ComelitVipHub:
         with contextlib.suppress(ViperError, OSError):
             await self.session.handshake(ring)
 
-    async def async_open(self, target: Door | Actuator) -> None:
+    async def async_open(self, target: Door | Actuator, *, by_user: bool = True) -> None:
         """Fire a door release or an actuator, reconnecting first if the link is down.
 
         The command is sent now or not at all: a failure raises, and nothing
@@ -1141,6 +1171,13 @@ class ComelitVipHub:
         some panels and makes others close the whole session, so it is never
         sent then.
         """
+        if self.conversation_active and not by_user:
+            # The responder talks with the visitor. No automation, no agent and
+            # no tool call of a language model opens anything meanwhile.
+            raise ViperError(
+                "refused: the responder is talking with the visitor. Only a person pressing the button in "
+                "Home Assistant can open a door during that"
+            )
         running = self._opening.get(target.key)
         if running is not None and not running.done():
             if self.press_log:
@@ -1402,12 +1439,141 @@ class ComelitVipHub:
     def conversation_started(self) -> None:
         """Note that the satellite talks with a visitor."""
         self.conversation_active = True
+        self._conversation_started = self.now()
         self._notify("event", {})
 
     def conversation_ended(self, turns: list[dict]) -> None:
-        """Note that the conversation is over."""
+        """Note that the conversation is over; keep its transcript if the owner asked for transcripts."""
         self.conversation_active = False
         self._notify("event", {})
+        ring = next(iter(self._calls.values()), {})
+        record = {
+            "at": self._conversation_started.isoformat(),
+            "seconds": round((self.now() - self._conversation_started).total_seconds(), 1),
+            "ring_id": self.ring_id,
+            "call_type": ring.get("type"),
+            "kind": ring.get("kind"),
+            "entrance": ring.get("origin"),
+            "visitor": dict(self.visitor),
+            "responder": self.responder_mode,
+        }
+        self._spawn(self._finish_conversation(record, list(turns)), "comelit_vip.transcript")
+
+    async def _finish_conversation(self, record: dict, turns: list[dict]) -> None:
+        """Write the transcript, if wanted, and report the conversation on the bus."""
+        event = {"type": EVENT_TRANSCRIPT, **record, "turns": len(turns), "stored": False}
+        if self.transcripts:
+            text = "\n".join(f"{turn['at'][11:19]} {turn['who']}: {turn['text']}" for turn in turns)
+            folder = Path(self.record_path) / TRANSCRIPT_DIRNAME
+            try:
+                paths = await self.hass.async_add_executor_job(
+                    _write_transcript, folder, {**record, "turns": turns}, text, self.transcript_days
+                )
+            except OSError as err:
+                _LOGGER.error("could not write the transcript: %s", err)
+            else:
+                event.update({"stored": True, "json": paths[0], "text_file": paths[1], "transcript": text})
+        self._fire(event)
+
+    async def async_delete_transcripts(self) -> int:
+        """Delete every stored transcript. Returns how many files went."""
+        folder = Path(self.record_path) / TRANSCRIPT_DIRNAME
+        return await self.hass.async_add_executor_job(_delete_tree, folder)
+
+    def note_visitor(self, **facts: Any) -> None:
+        """Take what an automation found out about who rings: a category, a note."""
+        self.visitor.update({key: value for key, value in facts.items() if value not in (None, "")})
+        self._notify("event", {})
+
+    async def async_identify_speaker(self, pcm16k: bytes) -> None:
+        """Compare a visitor's voice with the enrolled ones. The sound is not kept, whatever the answer."""
+        if self.speaker_id is None:
+            return
+        from .speaker_id import pcm_to_wav
+
+        try:
+            match = await self.speaker_id.identify(pcm_to_wav(pcm16k))
+        except ViperError as err:
+            _LOGGER.info("no speaker identification: %s", err)
+            return
+        self.visitor["speaker"] = match[0] if match else "unknown"
+        self.visitor["speaker_confidence"] = round(match[1], 2) if match else None
+        self._fire(
+            {
+                "type": EVENT_SPEAKER,
+                "ring_id": self.ring_id,
+                "speaker": self.visitor["speaker"],
+                "confidence": self.visitor["speaker_confidence"],
+            }
+        )
+
+    async def async_enroll_voice(self, name: str, *, file: str | None = None, record_seconds: float = 0) -> dict:
+        """Enroll a consenting person's voice: from a sound file, or from the answered call that is up now."""
+        if self.speaker_id is None:
+            raise ViperError("no speaker identification service is set in the options")
+        from .speaker_id import pcm_to_wav
+
+        if file:
+            if not await self.hass.async_add_executor_job(self.hass.config.is_allowed_path, file):
+                raise ViperError(f"{file} is not in a media folder or in allowlist_external_dirs")
+            code, pcm, stderr = await self._run_ffmpeg(
+                ["-i", file, "-vn", "-ar", "16000", "-ac", "1", "-f", "s16le", "pipe:1"], timeout=30, capture=True
+            )
+            if code != 0 or not pcm:
+                raise ViperError(f"could not read {file}: {stderr.decode(errors='replace').strip()[:200]}")
+        else:
+            from .assist_satellite import alaw_to_pcm16k
+
+            call = self.last_call
+            if call is None or not call.voice or self.audio_sink is not None or record_seconds <= 0:
+                raise ViperError("give a file, or record_seconds during a call that Home Assistant answered")
+            heard = bytearray()
+            self.audio_sink = heard.extend
+            try:
+                await asyncio.sleep(min(record_seconds, 30))
+            finally:
+                self.audio_sink = None
+            pcm = alaw_to_pcm16k(bytes(heard))
+        if len(pcm) < 32000 * 2:
+            raise ViperError("at least two seconds of speech are needed")
+        await self.speaker_id.enroll(name, pcm_to_wav(pcm))
+        _LOGGER.info("enrolled a voice sample for %s (%.1f s)", name, len(pcm) / 32000)
+        return {"name": name, "seconds": round(len(pcm) / 32000, 1)}
+
+    async def async_delete_voices(self, name: str | None = None) -> None:
+        """Delete one enrolled voice print, or all of them."""
+        if self.speaker_id is None:
+            raise ViperError("no speaker identification service is set in the options")
+        await self.speaker_id.delete(name)
+
+    async def async_ring_action(
+        self, ring_id: str, action: str, *, reply: int | str | None = None, by_user: bool
+    ) -> dict | None:
+        """Do one thing for one ring, once. For the buttons of a notification.
+
+        The id is the ring's, from its event. An id of an earlier ring does
+        nothing, and neither does a second use of the same action: a stale
+        or repeated tap on a notification opens no door.
+        """
+        if not ring_id or ring_id != self.ring_id or self._ring() is None:
+            raise ViperError("that ring is over; nothing was done")
+        key = (action, str(reply or ""))
+        if key in self._ring_actions_used:
+            raise ViperError("that was already done for this ring; nothing was done again")
+        self._ring_actions_used.add(key)
+        if action == "answer":
+            await self.async_answer()
+        elif action == "hangup":
+            await self.async_hang_up()
+        elif action == "open_door":
+            if self.config is None or not self.config.doors:
+                raise ViperError("the panel names no door")
+            await self.async_open(self.config.doors[0], by_user=by_user)
+        elif action == "quick_reply":
+            return await self.async_quick_reply(reply or 1, by="a notification")
+        else:
+            raise ViperError(f"unknown action {action!r}")
+        return None
 
     def _on_call_audio(self, alaw: bytes) -> None:
         if self.audio_sink is not None:
@@ -1844,3 +2010,29 @@ def _size(path: Path) -> int:
         return path.stat().st_size
     except OSError:
         return 0
+
+
+def _write_transcript(folder: Path, record: dict, text: str, keep_days: int) -> tuple[str, str]:
+    """Write one transcript as JSON and as text, and delete the days that are older than ``keep_days``."""
+    import json
+    from datetime import timedelta
+
+    day = folder / record["at"][:10]
+    day.mkdir(parents=True, exist_ok=True)
+    stem = day / record["at"][11:19].replace(":", "")
+    stem.with_suffix(".json").write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    stem.with_suffix(".txt").write_text(text + "\n", encoding="utf-8")
+    oldest = (datetime.now(UTC) - timedelta(days=keep_days)).date().isoformat()
+    for old in folder.iterdir():
+        if old.is_dir() and old.name < oldest:
+            _delete_tree(old)
+    return str(stem.with_suffix(".json")), str(stem.with_suffix(".txt"))
+
+
+def _delete_tree(folder: Path) -> int:
+    """Delete a folder of transcripts. Returns how many files went."""
+    import shutil
+
+    count = sum(1 for path in folder.rglob("*") if path.is_file()) if folder.exists() else 0
+    shutil.rmtree(folder, ignore_errors=True)
+    return count

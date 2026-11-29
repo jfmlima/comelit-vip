@@ -90,6 +90,11 @@
       "satellite": {
         "name": "Türstation"
       }
+    },
+    "switch": {
+      "responder_mode": {
+        "name": "Anrufbeantworter"
+      }
     }
   }
 }

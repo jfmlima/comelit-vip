@@ -80,7 +80,8 @@ class ComelitVipOpenButton(ComelitVipEntity, ButtonEntity):
         """
         notification_id = f"{self.unique_id}_not_opened"
         try:
-            await self.hub.async_open(self._target)
+            # A press by a person in Home Assistant carries that person; one by an automation or an agent does not.
+            await self.hub.async_open(self._target, by_user=bool(self._context and self._context.user_id))
         except ViperError as err:
             message = f"could not open {self._target.name}: {err}"
             persistent_notification.async_create(

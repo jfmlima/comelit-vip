@@ -31,6 +31,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ComelitVipEntry
+from .const import SPEAKER_SAMPLE_SECONDS
 from .entity import ComelitVipEntity
 from .hub import ComelitVipHub
 from .viper.session import ViperError
@@ -85,6 +86,7 @@ class ComelitVipSatellite(ComelitVipEntity, AssistSatelliteEntity):
         self._audio: asyncio.Queue[bytes] = asyncio.Queue()
         self._turn: dict[str, Any] = {}
         self.turns: list[dict] = []  # of the conversation under way or just over
+        self._sample: bytearray | None = None
 
     async def async_added_to_hass(self) -> None:
         """Tell the hub who speaks for it."""
@@ -152,8 +154,10 @@ class ComelitVipSatellite(ComelitVipEntity, AssistSatelliteEntity):
         hub = self.hub
         self.turns = []
         try:
-            ring = hub.speakable_ring()
+            # A conversation answers a ring only with the Responder mode switch on.
+            ring = hub.speakable_ring(may_answer=hub.responder_mode)
             hub.conversation_started()
+            self._sample = bytearray() if hub.speaker_id is not None else None
             hub.relay.holds += 1
             try:
                 if start_announcement.message or start_announcement.media_id:
@@ -166,6 +170,7 @@ class ComelitVipSatellite(ComelitVipEntity, AssistSatelliteEntity):
             finally:
                 hub.relay.holds -= 1
                 hub.audio_sink = None
+                self._sample = None
                 hub.conversation_ended(self.turns)
         except ViperError as err:
             raise HomeAssistantError(str(err)) from err
@@ -189,6 +194,13 @@ class ComelitVipSatellite(ComelitVipEntity, AssistSatelliteEntity):
             finally:
                 self.hub.audio_sink = None
             heard, reply = self._turn.get("heard"), self._turn.get("reply")
+            if heard and self._sample:
+                # The first words, compared once and then dropped: nothing of an unknown voice is kept.
+                sample, self._sample = bytes(self._sample), None
+                await self.hub.async_identify_speaker(sample)
+                speaker = self.hub.visitor.get("speaker")
+                if speaker and speaker != "unknown":
+                    self._extra_system_prompt = f"Voice recognition says the visitor is {speaker}."
             if heard:
                 self._note("visitor", heard)
             if reply:
@@ -205,7 +217,10 @@ class ComelitVipSatellite(ComelitVipEntity, AssistSatelliteEntity):
         self.turns.append({"at": self.hub.now().isoformat(), "who": who, "text": text})
 
     def _on_audio(self, alaw: bytes) -> None:
-        self._audio.put_nowait(alaw_to_pcm16k(alaw))
+        pcm = alaw_to_pcm16k(alaw)
+        self._audio.put_nowait(pcm)
+        if self._sample is not None and len(self._sample) < SPEAKER_SAMPLE_SECONDS * 32000:
+            self._sample += pcm
 
     async def _stream(self, ring: Any) -> AsyncIterator[bytes]:
         """Yield the visitor's sound until it stops coming or the call ends."""

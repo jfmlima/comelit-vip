@@ -79,6 +79,7 @@ async def _setup(hass, panel, **options):
 
     hub.to_alaw = _to_alaw
     hub.satellite._resolve_announcement_media_id = _resolve
+    hub.responder_mode = True  # the conversations here answer the ring themselves
     return entry
 
 

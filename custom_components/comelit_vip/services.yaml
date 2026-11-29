@@ -77,3 +77,94 @@ quick_reply:
       example: 1
       selector:
         text:
+ring_action:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: comelit_vip
+    entry_id:
+      selector:
+        config_entry:
+          integration: comelit_vip
+    ring_id:
+      required: true
+      selector:
+        text:
+    action:
+      required: true
+      selector:
+        select:
+          options:
+            - answer
+            - hangup
+            - open_door
+            - quick_reply
+    reply:
+      selector:
+        text:
+note_visitor:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: comelit_vip
+    entry_id:
+      selector:
+        config_entry:
+          integration: comelit_vip
+    category:
+      example: parcel delivery
+      selector:
+        text:
+    note:
+      selector:
+        text:
+enroll_voice:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: comelit_vip
+    entry_id:
+      selector:
+        config_entry:
+          integration: comelit_vip
+    name:
+      required: true
+      example: Oma
+      selector:
+        text:
+    file:
+      example: /media/voices/oma.wav
+      selector:
+        text:
+    record_seconds:
+      selector:
+        number:
+          min: 2
+          max: 30
+          unit_of_measurement: s
+delete_voices:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: comelit_vip
+    entry_id:
+      selector:
+        config_entry:
+          integration: comelit_vip
+    name:
+      selector:
+        text:
+delete_transcripts:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: comelit_vip
+    entry_id:
+      selector:
+        config_entry:
+          integration: comelit_vip

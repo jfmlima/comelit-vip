@@ -25,6 +25,7 @@ fake panel, not yet against a real one.
 | `button.*_answer` | Answers the ring from an entrance. |
 | `assist_satellite.*_entrance` | The entrance as an Assist satellite: announce, start a conversation, ask a question. |
 | `select.*_assistant`, `select.*_finished_speaking_detection` | The satellite's pipeline, and how long a pause ends a sentence. |
+| `switch.*_responder_mode` | Lets the satellite answer a ring for a conversation. Off by default. |
 | `button.*` (quick replies) | One per quick reply. Says it at the entrance during a ring or call. |
 | `button.*_hang_up` | Hangs up the call Home Assistant answered or placed. |
 | `event.*_doorbell` | `ring` for a visitor at an entrance panel, `floor_call` for the bell at your flat door, `internal_call` for any other call. Then `answered` if Home Assistant took it. At the end `missed_call` or `answered_elsewhere` if it did not, and always `call_ended`. Also on the bus as `comelit_vip_event`. |
@@ -298,6 +299,10 @@ your access point reports that the monitor joined the Wi-Fi.
 | Folder | `comelit_vip` inside Home Assistant's media folder | Where clips are written. Must be a media folder or an allowed path. On Home Assistant OS and in Docker that is `/media/comelit_vip`; in a venv it is `media/comelit_vip` under the configuration directory. |
 | Preview on ring | on | Join a ring from an entrance without answering; keep its first picture. Also replies to the ring at once, which makes a door press quicker. |
 | Preview clip | 5 s | Length of the clip of a ring, 0 to 30. 0: picture only. |
+| Longest conversation of the satellite | 60 s | 10 to 85. |
+| Keep transcripts | off | Save the satellite's conversations as text. |
+| Days to keep transcripts | 30 | |
+| Speaker identification service | empty | Experimental. A local address only. |
 | Quick replies | three German sentences | One per line, at most eight. Each becomes a button. |
 | Saying something answers the ring | on | Off: replies are refused until the ring was answered. |
 | Volume of spoken text and sounds | 100 % | 10 to 400. Not for the live microphone. |
@@ -406,6 +411,71 @@ only on an action of yours.
 
 After a reply the call stays up for 30 seconds, then it is hung up unless
 somebody watches or listens.
+
+### Responder mode: the satellite answers for you
+
+For when nobody is home. With the switch **Responder mode** on, the Assist
+satellite may answer a ring by itself and talk with the visitor through its
+pipeline, for example an LLM that knows what to tell a courier.
+
+The flow is an automation, not part of the integration, so that you can read
+and change it: the blueprint
+[`responder.yaml`](blueprints/automation/comelit_vip/responder.yaml). It waits
+a while so that somebody at home can answer first, optionally asks an AI task
+who is at the door from the preview picture, and then calls
+`assist_satellite.start_conversation` with your instructions.
+
+What the integration itself enforces, whatever an automation or a model does:
+
+- **The responder never opens anything.** While the satellite converses, a
+  door or actuator command is refused unless a person pressed the button in
+  Home Assistant. An automation, a notification action, an agent and a tool
+  call of a language model are all refused. The door buttons are not exposed
+  to Assist, and the satellite has no intent for them.
+- **Off unless you switch it on.** With the switch off, a conversation needs a
+  ring that somebody answered.
+- **A resident comes first.** A ring taken at the wall monitor or in the app
+  is gone for the responder, and a conversation ends with its call.
+- **Time limit.** A conversation ends after the time in the options, 60 s by
+  default, and the panel ends any call after about 90 s.
+- **It never places a call.**
+
+What you have to mind yourself:
+
+- **Do not announce that you are away.** A responder that says "we are on
+  holiday" tells every stranger that the flat is empty. The blueprint's
+  default instructions forbid it. Change that only if you mean to.
+- **Privacy.** The visitor's voice, and the picture if you use the
+  classification, go to whatever your pipeline and AI task use, which may be
+  a cloud service. At a shared building entrance other people's visitors ring
+  too. You are responsible for what the law asks there: telling people, and
+  a reason to process their data at all. Nothing is recorded or written down
+  by default.
+
+**Transcripts** are off by default. With the option on, each conversation of
+the satellite is saved under `transcripts/<date>/` in the clip folder, as
+`.json` and `.txt`: time, entrance, call type, what an automation noted about
+the visitor, and each turn. They are deleted after 30 days (option). The
+action `comelit_vip.delete_transcripts` deletes all of them. The bus event
+`conversation_transcript` is fired after every conversation; it carries the
+text only if transcripts are on. Calls that you take yourself are never
+transcribed, and neither are calls taken at the wall monitor.
+
+**Who is speaking** (experimental, off by default). Home Assistant has nothing
+for telling voices apart, so the integration can ask a small service on your
+own network: see [contrib/speaker-id](contrib/speaker-id). Set its address in
+the options; an address outside the local network is refused.
+
+- A visitor's first words are compared once and then dropped. Nothing of an
+  unknown voice is stored, here or in the reference service.
+- Nobody is enrolled automatically. `comelit_vip.enroll_voice` adds a sample:
+  `name` and a `file`, or `record_seconds` from the answered call that is up.
+- `comelit_vip.delete_voices` deletes one name or everything.
+- The result is on the bus as `speaker_identified`, in the attributes of the
+  responder switch, and it is told to the agent before its next turn.
+
+A voice print is biometric data (GDPR Art. 9). Enroll only people who agreed.
+You are responsible for their consent and for informing visitors.
 
 ### Kit mode, bus-friendly
 

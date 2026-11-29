@@ -57,6 +57,14 @@
           "on": "mdi:power-plug"
         }
       }
+    },
+    "switch": {
+      "responder_mode": {
+        "default": "mdi:account-voice-off",
+        "state": {
+          "on": "mdi:account-voice"
+        }
+      }
     }
   },
   "services": {
@@ -74,6 +82,21 @@
     },
     "quick_reply": {
       "service": "mdi:message-reply-text"
+    },
+    "ring_action": {
+      "service": "mdi:gesture-tap-button"
+    },
+    "note_visitor": {
+      "service": "mdi:account-question"
+    },
+    "enroll_voice": {
+      "service": "mdi:account-plus"
+    },
+    "delete_voices": {
+      "service": "mdi:account-remove"
+    },
+    "delete_transcripts": {
+      "service": "mdi:delete"
     }
   }
 }
