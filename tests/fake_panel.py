@@ -97,6 +97,7 @@ class FakePanel:
         self.capabilities_received = False
         self.answered = False
         self.hangups = 0
+        self.hangup_delay = 0.0
         self.opened_in_call: list[tuple[str, int]] = []
         # Seen on a 6741W (firmware 2.1.3, Kit mode): a door release on a
         # connection of its own during a ring makes the panel close the session.
@@ -433,6 +434,7 @@ class FakePanel:
             if not self.answered:
                 await self._send_ctp(connection, struct.pack(">HB", OP_RELEASE, CAUSE_BUSY), FLAG_DATA)
                 return
+            await asyncio.sleep(self.hangup_delay)  # a real panel takes a moment to let go of a call
             self.ring_connection = None
             self.voice_on = False
             await self._send_ctp(connection, struct.pack(">HB", OP_RELEASE, 0), FLAG_DATA_FIN)

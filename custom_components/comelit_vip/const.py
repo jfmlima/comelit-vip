@@ -73,6 +73,8 @@ EVENT_FLOOR_CALL: Final = "floor_call"  # the bell at the flat door
 EVENT_ANSWERED: Final = "answered"  # Home Assistant answered the ring
 EVENT_ANSWERED_ELSEWHERE: Final = "answered_elsewhere"  # another station took the call
 EVENT_MISSED_CALL: Final = "missed_call"  # the call ended and nobody here answered
+# A door or actuator command went out, or failed. On the bus only.
+EVENT_DOOR_RELEASED: Final = "door_released"
 EVENT_TYPES: Final = [
     EVENT_RING,
     EVENT_FLOOR_CALL,

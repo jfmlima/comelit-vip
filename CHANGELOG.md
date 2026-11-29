@@ -2,6 +2,29 @@
 
 This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
+## Unreleased
+
+### Added
+
+- A door press is one command however often the button is pressed. A second
+  press while one is on its way joins it and gets its result.
+- On a ring from an entrance the integration replies at once, without
+  answering (INVITE echo and capabilities). A press then only has to answer
+  and release.
+- Bus event `door_released` with `ok`, `path`, `ms` and `steps_ms`. The last
+  20 presses are in the diagnostics as `door_presses`.
+- Diagnostics count `planned_recycles`: the fresh connection taken every 50
+  minutes for a fresh registration lease. These were the reconnects without
+  a disconnect.
+
+### Changed
+
+- A door press during a ring returns when the release is out, about 4 s
+  sooner than before. The hang-up follows by itself 1.5 s later.
+- A press while that hang-up is under way waits for the call to end and then
+  releases. It used to send a command the panel may drop the connection on.
+- An explicit answer after a door press keeps the call up.
+
 ## 0.2.0 - 2026-11-28
 
 Tested against the project's fake panel. Not yet tested against a real one.

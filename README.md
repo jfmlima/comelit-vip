@@ -177,6 +177,29 @@ What is refused during a ring, with an error and nothing sent:
 
 Press again when the call is over.
 
+### How long a press takes
+
+A press is done when the command is out. Pressing again while it is on its way
+sends nothing more: the second press joins the first.
+
+| When | What a press does | What it waits for |
+|---|---|---|
+| Nobody rings | one command on a connection of its own | the panel's answer to it |
+| During a ring | answer, then release inside the call | the panel confirming the answer, at most 1.5 s, then 0.4 s for a refusal |
+| In a call you answered | release inside the call | 0.4 s for a refusal |
+| Link down | reconnect, then as above | the reconnect |
+
+The integration replies to a ring the moment it arrives, without answering,
+so that a press does not have to start there. Each press fires
+`comelit_vip_event` with `type: door_released`, `ok`, `path` and `ms`, and
+`steps_ms` with the time of each step. The diagnostics list the last 20
+presses under `door_presses`.
+
+About every 50 minutes the integration replaces its connection to take a
+fresh registration lease. That shows as a reconnect without a disconnect, and
+is counted as `planned_recycles`. It takes a second or two. A press in that
+moment waits for it. It is skipped while a call is up.
+
 The buttons **Answer** and **Hang up** do just that. An answered call in which
 you press a door button stays up until you hang up or the panel ends it. A
 ring that nobody here answered cannot be hung up from here: it belongs to the

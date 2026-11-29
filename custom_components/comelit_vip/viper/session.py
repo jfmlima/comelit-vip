@@ -78,8 +78,9 @@ ANSWERED_CALL_TIMEOUT = 180.0
 ANSWER_CONFIRM_TIMEOUT = 1.5
 # How long the panel gets to end a call after our hang-up.
 HANGUP_TIMEOUT = 5.0
-# After a door release inside a call, how long a refusal is waited for.
-IN_CALL_OPEN_WAIT = 2.0
+# After a door release inside a call, how long a refusal is waited for. The
+# panel confirms nothing; a refusal ends the call at once.
+IN_CALL_OPEN_WAIT = 0.4
 _REGISTER_TAIL = b"\x10\x0e\x00"
 FIRST_HANDLE = 0x7474
 # First probe after 30 s of silence, then every 10 s, dead after three unanswered.
@@ -142,8 +143,10 @@ class CtpConnection:
         self.inbound = False
         self.invite_body = b""
         self.handshaken = False
+        self.handshake_lock = asyncio.Lock()
         self.answered = False
         self.hung_up = False
+        self.keep = False  # answered on purpose: not to be hung up as a side effect
         self.cause: int | None = None
         self.deadline = 0.0
         self.confirmed = asyncio.Event()  # the panel confirmed our answer
@@ -693,11 +696,13 @@ class ViperSession:
         The wall monitor and the phones keep ringing. This has to precede an
         answer, and it is what lets media be asked for on the ring's own call.
         """
-        if conn.handshaken:
-            return
-        conn.handshaken = True
-        await conn.send(conn.invite_body, FLAG_DATA)
-        await conn.send(APP_CAPABILITIES, FLAG_DATA)
+        # One at a time: an answer must not overtake a handshake under way.
+        async with conn.handshake_lock:
+            if conn.handshaken:
+                return
+            await conn.send(conn.invite_body, FLAG_DATA)
+            await conn.send(APP_CAPABILITIES, FLAG_DATA)
+            conn.handshaken = True
 
     async def answer(self, conn: CtpConnection) -> None:
         """Answer a ringing call. Only ever called for an explicit user action."""

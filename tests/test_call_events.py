@@ -139,7 +139,10 @@ async def test_door_press_in_a_ring_counts_as_answered(hass, entry, panel, monke
         "button", "press", {"entity_id": _entity(hass, "button", f"door_0_{ENTRANCE}_1")}, blocking=True
     )
 
-    assert await _types(hass, events, 3) == ["ring", "answered", "call_ended"]
+    assert await _types(hass, events, 4) == ["ring", "answered", "door_released", "call_ended"]
+    released = events[2]
+    assert released["ok"] is True and released["path"] == "ring"
+    assert released["ms"] >= 0 and "released" in released["steps_ms"]
 
 
 async def test_door_buttons_stay_away_from_voice_assistants(hass, entry):

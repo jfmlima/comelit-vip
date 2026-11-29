@@ -33,6 +33,7 @@ from .const import (
     EVENT_ANSWERED,
     EVENT_ANSWERED_ELSEWHERE,
     EVENT_CALL_ENDED,
+    EVENT_DOOR_RELEASED,
     EVENT_FLOOR_CALL,
     EVENT_INTERNAL_CALL,
     EVENT_MISSED_CALL,
@@ -81,6 +82,8 @@ IN_RING_HANGUP_DELAY = 1.5
 # After the last viewer of an answered ring left: how long the relay gets to
 # join again before the call is hung up.
 RING_VIEW_GRACE = 1.0
+# How long a press waits for our own hang-up to take effect before it goes the idle way.
+HANGUP_WAIT = 5.0
 # The panel offers its media a moment after the ring starts.
 RING_SNAPSHOT_DELAY = 1.0
 
@@ -182,6 +185,13 @@ class ComelitVipHub:
         self._calls: dict[bytes, dict] = {}
         self.call_log: deque[dict] = deque(maxlen=20)
         self.last_missed: datetime | None = None
+        # Door presses: the ones in flight by target, and how the last ones went.
+        self._opening: dict[str, asyncio.Task] = {}
+        self.press_log: deque[dict] = deque(maxlen=20)
+        # On a ring from an entrance, reply to it at once (without answering),
+        # so that a later press only has to answer and release.
+        self.prearm_ring = True
+        self.planned_recycles = 0
         self.grabs = 0
         self.grab_seconds = 0.0
         self._guard_timer: Callable[[], None] | None = None
@@ -673,6 +683,7 @@ class ComelitVipHub:
             _LOGGER.debug("connection to %s is due for recycling but a call is up", self.host)
             return
         _LOGGER.info("taking a fresh registration lease from %s", self.host)
+        self.planned_recycles += 1
         await self.session.close()
         self._lower_link(immediate=True, quiet=True)
 
@@ -738,6 +749,8 @@ class ComelitVipHub:
         }
         self._notify("event", data)
         self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
+        if entrance and self.prearm_ring:
+            self.hass.async_create_task(self._prearm(event), "comelit_vip.prearm")
         if self._live is not None and self.relay is not None:
             # A call came in while we look at the entrance: give way at once.
             self._live["reason"] = "a call came in"
@@ -970,11 +983,22 @@ class ComelitVipHub:
             return ring
         return None
 
+    async def _prearm(self, event: RingEvent) -> None:
+        """Reply to a ring without answering it, so that a press does not have to start there."""
+        ring = self._ring()
+        if ring is None or ring.event is not event:
+            return
+        with contextlib.suppress(ViperError, OSError):
+            await self.session.handshake(ring)
+
     async def async_open(self, target: Door | Actuator) -> None:
         """Fire a door release or an actuator, reconnecting first if the link is down.
 
         The command is sent now or not at all: a failure raises, and nothing
         is queued for when the panel comes back.
+
+        One at a time per target: a second press while one is on its way
+        joins it and gets its result. No second command goes out.
 
         During a ring from an entrance the door is released the way the
         Comelit app does it: answer the ring, release inside that call, hang
@@ -982,42 +1006,117 @@ class ComelitVipHub:
         some panels and makes others close the whole session, so it is never
         sent then.
         """
-        await self._ensure_link()
-        ring = self._ring()
-        if ring is not None and not ring.hung_up:
-            if isinstance(target, Actuator) or ring.event is None or not self._is_entrance_call(ring.event):
-                raise ViperError(
-                    "the panel is busy with a call (ring). Nothing was sent: a command now can make it drop the "
-                    "connection. Press again when the call is over"
-                )
-            try:
-                await self._open_in_ring(ring, target)
-            except ValueError as err:
-                raise ViperError(str(err)) from err
+        running = self._opening.get(target.key)
+        if running is not None and not running.done():
+            if self.press_log:
+                self.press_log[-1]["joined"] += 1
+            await asyncio.shield(running)
             return
+        task = self.hass.async_create_task(self._open_timed(target), "comelit_vip.open")
+        self._opening[target.key] = task
         try:
+            # Shielded: the command of a press that is given up on still finishes cleanly.
+            await asyncio.shield(task)
+        finally:
+            if task.done() and self._opening.get(target.key) is task:
+                del self._opening[target.key]
+
+    async def _open_timed(self, target: Door | Actuator) -> None:
+        """Run one press, time it, log it and report it on the bus."""
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        record = {
+            "at": datetime.now(UTC).isoformat(),
+            "target": target.name,
+            "path": "",
+            "ok": False,
+            "ms": None,
+            "error": None,
+            "joined": 0,
+        }
+        self.press_log.append(record)
+        steps: dict[str, int] = {}
+        try:
+            record["path"] = await self._open_once(target, steps, started)
+            record["ok"] = True
+        except ViperError as err:
+            record["error"] = str(err)
+            raise
+        finally:
+            record["ms"] = round((loop.time() - started) * 1000)
+            record["steps_ms"] = steps
+            data = {"type": EVENT_DOOR_RELEASED, **{k: v for k, v in record.items() if k != "at"}, "timestamp": record["at"]}
+            self._notify("event", data)
+            self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
+            _LOGGER.info(
+                "%s: %s after %d ms, path %s, steps %s",
+                target.name,
+                "sent" if record["ok"] else f"failed ({record['error']})",
+                record["ms"],
+                record["path"] or "none",
+                steps,
+            )
+
+    async def _open_once(self, target: Door | Actuator, steps: dict[str, int], started: float) -> str:
+        """Send one command by the path that fits the moment. Returns the name of that path."""
+        loop = asyncio.get_running_loop()
+
+        def mark(step: str) -> None:
+            steps[step] = round((loop.time() - started) * 1000)
+
+        was_up = self.session.connected and self.session.registered
+        await self._ensure_link()
+        if not was_up:
+            mark("reconnected")
+        ring = self._ring()
+        if ring is not None and ring.hung_up:
+            # Our hang-up is on its way. A command now would meet a panel still in the call.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(ring.ended.wait(), HANGUP_WAIT)
+            mark("call_over")
+            ring = self._ring()
+        try:
+            if ring is not None:
+                if isinstance(target, Actuator) or ring.event is None or not self._is_entrance_call(ring.event):
+                    raise ViperError(
+                        "the panel is busy with a call (ring). Nothing was sent: a command now can make it drop the "
+                        "connection. Press again when the call is over"
+                    )
+                path = "answered_call" if ring.answered else "ring"
+                await self._open_in_ring(ring, target, mark)
+                return path
             if isinstance(target, Actuator):
                 await self.session.open_actuator(target.address, target.module_index, target.output_index)
             else:
                 await self.session.open_door(target.address, target.output_index)
+            mark("confirmed")
+            return "idle" if was_up else "idle_after_reconnect"
         except ValueError as err:
             raise ViperError(str(err)) from err
 
-    async def _open_in_ring(self, ring: CtpConnection, door: Door) -> None:
-        """Answer the ring if nobody here has, release the door inside it, and hang up if we answered for this."""
+    async def _open_in_ring(self, ring: CtpConnection, door: Door, mark: Callable[[str], None]) -> None:
+        """Answer the ring if nobody here has, release the door inside it, and hang up later if we answered for this."""
         for_this = not ring.answered
         if for_this:
             _LOGGER.info("answering the ring from %s to release %s inside the call", ring.event.origin, door.name)
-        await self.session.answer(ring)
+            await self.session.answer(ring)
+            mark("answered")
         if ring.ended.is_set():
             raise ViperError("the call ended while it was being answered; nothing was released. Press again")
         self._mark_answered(ring)
         await self.session.open_door_in_call(ring, door.address, door.output_index or 1)
-        _LOGGER.info("released %s inside the call", door.name)
-        if for_this and not ring.ended.is_set():
-            await asyncio.sleep(IN_RING_HANGUP_DELAY)
-            with contextlib.suppress(ViperError):
-                await self.session.hang_up(ring)
+        mark("released")
+        if for_this:
+            # Not waited for: the press is done once the release is out.
+            self.hass.async_create_task(self._hang_up_after_release(ring), "comelit_vip.release_hangup")
+
+    async def _hang_up_after_release(self, ring: CtpConnection) -> None:
+        """Hang up the ring we answered only to release the door, unless somebody took the call meanwhile."""
+        await asyncio.sleep(IN_RING_HANGUP_DELAY)
+        if ring.keep or ring.ended.is_set():
+            return
+        with contextlib.suppress(ViperError):
+            await self.session.hang_up(ring)
 
     async def async_answer(self) -> None:
         """Answer the ring from an entrance. Only ever called for an explicit press."""
@@ -1033,6 +1132,7 @@ class ComelitVipHub:
             call = self.last_call
             if call is not None and call.inbound is ring and not call.voice:
                 await call.close()
+            ring.keep = True  # an explicit answer: a door press no longer hangs up
             await self.session.answer(ring)
             self._mark_answered(ring)
 
