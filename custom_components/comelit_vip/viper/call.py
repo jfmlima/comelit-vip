@@ -107,12 +107,17 @@ class VideoCall:
         bitrate: int | None = None,
         logger: logging.Logger | None = None,
         inbound: CtpConnection | None = None,
+        sound: bool = False,
     ) -> None:
         self.session = session
         self.target = target
         # A ring in progress to take part in, instead of placing a call. The
         # session owns that connection: closing this never hangs it up.
         self.inbound = inbound
+        # For a call we place: open the sound as part of its setup, as pressing
+        # the talk key after a self activation does on a monitor.
+        self.sound = sound
+        self.done = asyncio.Event()  # set when the call is closed
         # Whether the sound is open. Only ever on a call that was answered.
         self.voice = False
         self.talk_received = 0
@@ -206,7 +211,12 @@ class VideoCall:
                 if request is not None:
                     self.tx_handle = request[1]  # where the panel wants our audio
 
-            await self._request_video()
+            if self.sound:
+                # The order of an answered ring, at the setup of our own call:
+                # a panel has been seen to ignore a voice status that comes later.
+                await self._voice_on(conn)
+            else:
+                await self._request_video()
             self._start_tasks(self._watch_release())
         except BaseException:
             await self.close()
@@ -249,22 +259,30 @@ class VideoCall:
         self._refresher = asyncio.create_task(self._refresh_video(), name="comelit_vip.call_refresh")
 
     async def open_voice(self) -> None:
-        """Open the sound of an answered ring, on the channels this call already has.
+        """Open the sound on the channels this call already has.
 
-        Also for a preview that is running when the ring is answered: nothing
-        is closed and opened again, so the viewers stay and the sound starts
-        as soon as the panel sends it.
+        For a preview that is running when its ring is answered: nothing is
+        closed and opened again, so the viewers stay. Also for a call of our
+        own that was placed without sound; whether a panel takes the voice
+        status that late is not certain.
         """
-        conn = self.inbound
-        if conn is None or not conn.answered or self.voice or self._closed or self.audio_handle is None:
+        conn = self.inbound or self.conn
+        if conn is None or self.voice or self._closed or self.audio_handle is None:
             return
+        if self.inbound is not None and not conn.answered:
+            return
+        await self._voice_on(conn)
+
+    async def _voice_on(self, conn: CtpConnection) -> None:
+        """Audio request, the panel's own audio request, voice status on, audio request again, video request."""
         self.voice_asked_at = asyncio.get_running_loop().time()
         offer = _AUDIO_OFFER + struct.pack("<H", self.audio_handle) + b"\x00\x00"
         await conn.send(offer, FLAG_DATA)
-        # The panel usually sends its own audio request right after the answer.
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(conn.tx_ready.wait(), PANEL_AUDIO_WAIT)
-        self.tx_handle = conn.tx_handle
+        if self.inbound is not None:
+            # The panel usually sends its own audio request right after the answer.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(conn.tx_ready.wait(), PANEL_AUDIO_WAIT)
+            self.tx_handle = conn.tx_handle
         if self.tx_handle is None:
             self.log.warning("the panel named no channel for our sound; talk-back goes to our audio channel")
         # Without the voice status the panel takes the audio request and sends no sound.
@@ -505,6 +523,7 @@ class VideoCall:
             self._release_conn = conn
             self._pending_handles = handles
             self._signal_end()
+            self.done.set()
             if self.on_close is not None:
                 self.on_close()
         for task in (self._watcher, self._media_watcher, self._refresher, self._talker):
@@ -513,7 +532,7 @@ class VideoCall:
         self._watcher = self._media_watcher = self._refresher = self._talker = None
         if self._voice_conn is not None:
             voice_conn, self._voice_conn = self._voice_conn, None
-            if not voice_conn.ended.is_set() and not voice_conn.failed:
+            if not voice_conn.ended.is_set() and not voice_conn.failed and not self.released:
                 # Close the sound we opened, so the next request for it is the only one.
                 address = (voice_conn.event.origin if voice_conn.event is not None else "") or self.target
                 with contextlib.suppress(ViperError, OSError, ConnectionError):

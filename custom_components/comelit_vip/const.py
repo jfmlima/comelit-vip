@@ -73,6 +73,9 @@ EVENT_SPOKEN: Final = "spoken"
 # even then only an explicit action starts one.
 CONF_LIVE_VIEW: Final = "live_view"
 CONF_LIVE_VIEW_SECONDS: Final = "live_view_seconds"
+# Open the sound when the Live view switch calls the entrance: hear it, and
+# talk. Only that switch does; a snapshot or a grab stays silent.
+CONF_LIVE_VIEW_SOUND: Final = "live_view_sound"
 DEFAULT_LIVE_VIEW_SECONDS: Final = 30
 MIN_LIVE_VIEW_SECONDS: Final = 10
 MAX_LIVE_VIEW_SECONDS: Final = 120

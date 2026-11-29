@@ -204,6 +204,8 @@ class ComelitVipHub:
         self._live: dict | None = None
         self._live_timer: asyncio.TimerHandle | None = None
         self._live_hold = False
+        self._armed_sound = False
+        self.live_view_sound = True
         self.live_sessions = 0
         self.live_seconds = 0.0
         self.live_log: deque[dict] = deque(maxlen=20)
@@ -1499,15 +1501,23 @@ class ComelitVipHub:
             raise ViperError(f"could not convert the sound: {stderr.decode(errors='replace').strip()[:200] or 'no output'}")
         return alaw
 
-    def speakable_ring(self, *, may_answer: bool | None = None) -> CtpConnection:
-        """Return the ring something can be said in now, or raise ViperError saying why not.
+    def speakable_ring(self, *, may_answer: bool | None = None, live_ok: bool = True) -> CtpConnection | None:
+        """Return the ring something can be said in now; None if it is the live view; or raise ViperError saying why not.
 
-        Only a ring from an entrance or the call that followed it. Nothing
-        here ever places a call, so nobody can be talked to who did not ring.
+        Speaking needs a call that is up: a ring from an entrance, the call
+        that followed it, or the call of the Live view switch. Nothing here
+        ever places a call. A conversation of the satellite is never held on
+        a live view (``live_ok`` False): talking to an entrance nobody rang
+        at is for a person, not for an automation.
         """
         ring = self._ring()
         if ring is None or ring.event is None or ring.hung_up:
-            raise ViperError("nobody is ringing; something can only be said during a ring or the call that follows")
+            if live_ok and self._live is not None and self.last_call is not None and self.last_call.conn is not None:
+                return None
+            raise ViperError(
+                "nobody is ringing and the camera is not live; something can only be said during a ring, a call "
+                "or a live view (nur während Klingeln, Gespräch oder Kamera live)"
+            )
         if not self._is_entrance_call(ring.event):
             raise ViperError("this is not a call from an entrance; there is nobody to talk to")
         allowed = self.speak_auto_answer if may_answer is None else may_answer
@@ -1518,9 +1528,12 @@ class ComelitVipHub:
         return ring
 
     async def async_say(self, alaw: bytes, *, by: str = "an announcement", text: str | None = None) -> dict:
-        """Say A-law sound at the entrance, inside the ring's call. Answers first if the option allows it."""
+        """Say A-law sound at the entrance, inside the call that is up. Answers a ring first if the option allows it."""
         await self._ensure_link()
         ring = self.speakable_ring()
+        seconds = len(alaw) / 8000
+        if ring is None:
+            return await self._say_live(alaw, seconds, by, text)
         target = ring.event.origin if self.config.is_entrance(ring.event.origin) else self.config.entrance
         async with self._speak_lock:
             if ring.ended.is_set():
@@ -1536,14 +1549,41 @@ class ComelitVipHub:
                     raise ViperError(f"could not join the call: {err}") from err
                 call = await self._voice_call(ring)
                 call.say(alaw)
-                seconds = len(alaw) / 8000
                 _SATELLITE.info("saying %.1f s at %s, started by %s", seconds, target, by)
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(ring.ended.wait(), seconds + 0.3)
                 said = seconds - call.speech_left
             finally:
                 self.relay.holds -= 1
-        result = {"seconds": round(said, 1), "complete": said >= seconds - 0.05, "answered": answered_for_this, "text": text}
+        return self._said(said, seconds, answered_for_this, text, "ring")
+
+    async def _say_live(self, alaw: bytes, seconds: float, by: str, text: str | None) -> dict:
+        """Say something on the call of the live view, opening its sound first if it has none."""
+        call = self.last_call
+        async with self._speak_lock:
+            if call is None or call.done.is_set():
+                raise ViperError("the live view ended before anything could be said")
+            if not call.voice:
+                # A call placed without sound. Whether the panel opens it this late is not certain.
+                with contextlib.suppress(ViperError, OSError):
+                    await call.open_voice()
+            if not call.voice:
+                raise ViperError("the sound of the live view did not open; nothing was said")
+            call.say(alaw)
+            _SATELLITE.info("saying %.1f s at %s in the live view, started by %s", seconds, call.target, by)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(call.done.wait(), seconds + 0.3)
+            said = seconds - call.speech_left
+        return self._said(said, seconds, False, text, "live_view")
+
+    def _said(self, said: float, seconds: float, answered: bool, text: str | None, during: str) -> dict:
+        result = {
+            "seconds": round(said, 1),
+            "complete": said >= seconds - 0.05,
+            "answered": answered,
+            "during": during,
+            "text": text,
+        }
         self.last_said = result
         self._fire({"type": EVENT_SPOKEN, **result})
         return result
@@ -1785,6 +1825,7 @@ class ComelitVipHub:
         self._armed_until = asyncio.get_running_loop().time() + LIVE_VIEW_ARM_WINDOW
         self._armed_target = target
         self._armed_by = by
+        self._armed_sound = False  # only the Live view switch asks for sound
         return target
 
     @property
@@ -1805,6 +1846,7 @@ class ComelitVipHub:
         if self.relay is None:
             raise ViperError("the video relay is not running")
         target = self.arm_live_view(target, by)
+        self._armed_sound = self.live_view_sound
         self.relay.holds += 1
         self._live_hold = True
         try:
@@ -1844,7 +1886,8 @@ class ComelitVipHub:
         by, self._armed_until = self._armed_by, 0.0
         if self.session.calls_active:
             raise RelayClosedError("a call is in progress")
-        call = VideoCall(self.session, target, logger=_MEDIA)
+        call = VideoCall(self.session, target, logger=_MEDIA, sound=self._armed_sound)
+        call.on_audio = self._on_call_audio
         self.last_call = call
         call.on_close = self._live_ended
         # Never longer than the bus guard still allows in this minute.
@@ -1903,6 +1946,12 @@ class ComelitVipHub:
                 "seconds": seconds,
                 "ended_by": reason,
                 "video_frames": call.frames if call is not None else 0,
+                "sound": bool(call is not None and call.voice),
+                "audio_frames": call.audio_frames if call is not None else 0,
+                "first_audio_ms": round((call.first_audio_at - live["started"]) * 1000)
+                if call is not None and call.first_audio_at is not None
+                else None,
+                "talk_back_frames_sent": call.talk_sent if call is not None else 0,
             }
         )
         _MEDIA.info("the call to %s started by %s ended after %.1f s: %s", live["target"], live["by"], seconds, reason)

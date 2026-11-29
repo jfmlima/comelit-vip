@@ -65,7 +65,8 @@
           "quick_replies": "Risposte rapide, una per riga",
           "speak_auto_answer": "Dire qualcosa risponde alla chiamata",
           "talk_gain": "Volume di testi parlati e suoni",
-          "conversation_seconds": "Durata massima della conversazione del satellite in secondi"
+          "conversation_seconds": "Durata massima della conversazione del satellite in secondi",
+          "live_view_sound": "Audio nel video dal vivo"
         },
         "data_description": {
           "expose_stream": "Spento: solo Home Assistant può aprire lo stream. Acceso: qualsiasi dispositivo in rete può farlo, e ogni stream aperto tiene una chiamata sul citofono, durante la quale il monitor a parete non si può usare.",
@@ -81,7 +82,8 @@
           "quick_replies": "Ogni riga diventa un pulsante e può essere detta all'ingresso durante una chiamata. Al massimo otto.",
           "speak_auto_answer": "Acceso: una risposta rapida o l'azione Parla durante una chiamata senza risposta prima risponde, poi parla. Gli altri posti smettono di squillare. Spento: vengono rifiutate finché non si è risposto.",
           "talk_gain": "100 lascia il suono com'è. Non cambia il microfono di una conversazione dal vivo.",
-          "conversation_seconds": "Una conversazione tra il satellite Assist e un visitatore termina dopo questo tempo."
+          "conversation_seconds": "Una conversazione tra il satellite Assist e un visitatore termina dopo questo tempo.",
+          "live_view_sound": "Acceso: l'interruttore Video dal vivo apre l'audio insieme alla chiamata. Spento: solo immagine. Un'istantanea o un video registrato sono sempre senza audio."
         }
       }
     }

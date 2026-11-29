@@ -155,7 +155,8 @@ class ComelitVipSatellite(ComelitVipEntity, AssistSatelliteEntity):
         self.turns = []
         try:
             # A conversation answers a ring only with the Responder mode switch on.
-            ring = hub.speakable_ring(may_answer=hub.responder_mode)
+            # And never on a live view: a conversation needs somebody who rang.
+            ring = hub.speakable_ring(may_answer=hub.responder_mode, live_ok=False)
             hub.conversation_started()
             self._sample = bytearray() if hub.speaker_id is not None else None
             hub.relay.holds += 1

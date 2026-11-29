@@ -401,7 +401,7 @@ class FakePanel:
                 peer_connection_id(packet.connection), struct.pack(">HB", OP_RELEASE, self.open_cause), FLAG_DATA
             )
             return
-        await self._on_call(packet)
+        await self._on_call(packet, len(payload))
 
     async def _on_ring_frame(self, packet, size: int) -> None:
         """Play the panel's half of a ring the client takes part in."""
@@ -472,7 +472,7 @@ class FakePanel:
             self.media_handle = (handle + 1) & 0xFFFF
         return True
 
-    async def _on_call(self, packet) -> None:
+    async def _on_call(self, packet, size: int = 0) -> None:
         """Play the panel's half of an outgoing video call, answering on the peer of the client's connection."""
         answer = peer_connection_id(packet.connection)
         if packet.opcode == OP_INVITE:
@@ -485,6 +485,8 @@ class FakePanel:
                 return
             self.call_connection = answer
             self.media_requests = 0
+            self.voice_on = False
+            self.audio_handle = self.tx_handle = None
             await self._send_ctp(answer, struct.pack(">H", OP_INVITE) + b"\x00" * 30, FLAG_DATA)
             return
         if packet.opcode == OP_CAPABILITIES:
@@ -492,8 +494,18 @@ class FakePanel:
             await self._send_ctp(answer, struct.pack(">H", OP_CAPABILITIES) + caps, FLAG_DATA)
             await self._send_ctp(answer, struct.pack(">H", OP_SETUP_ACK) + b"\x00" * 6, FLAG_DATA)
             return
+        if packet.opcode == OP_VOICE_STATUS:
+            # The talk key of a call the client placed: same frame, same rules as on a ring.
+            await self._on_media_frame(packet, size)
+            return
         if packet.opcode == OP_MEDIA_REQUEST:
             self.media_requests += 1
+            request = parse_media_request(packet.body)
+            if request is not None and request[0] == MEDIUM_AUDIO:
+                self.audio_handle = request[1]
+            elif request is not None and request[0] == MEDIUM_AUDIO | MEDIUM_STOP:
+                self.audio_stops += 1
+                self.voice_on = False
             # Only the audio offer (the first) is answered; the client expects no answer to the video one.
             if self.media_requests == 1:
                 if not self.kit_sequence:
@@ -506,6 +518,7 @@ class FakePanel:
                 for number in range(self.early_video):
                     await self.push_video(b"\x67early" if number == 0 else b"\x65early", sequence=number, payload_type=99)
                 body = bytes.fromhex("0011180200000000") + struct.pack("<H", self.panel_handle)
+                self.tx_handle = self.panel_handle  # where the client's sound has to go
                 self.panel_handle += 1
                 await self._send_ctp(answer, body, FLAG_DATA)
 

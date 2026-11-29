@@ -2,6 +2,28 @@
 
 This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
+## 0.3.2 - 2026-11-29
+
+Tested against the fake panel. Not yet tested against a real one.
+
+### Added
+
+- Sound in the live view. The switch **Live view** opens the sound with its
+  call, in the order of an answered ring: audio request, voice status on,
+  audio request, video request. You hear the entrance, and the card's
+  microphone, the quick replies, `comelit_vip.speak` and
+  `assist_satellite.announce` are heard there. New option **Sound in the live
+  view**, on by default. A snapshot and a grabbed video stay silent.
+- Speaking is refused only when no call is up at all, and the error says what
+  is needed.
+- The log of calls of our own carries `sound`, `audio_frames`,
+  `first_audio_ms` and `talk_back_frames_sent`.
+
+### Unchanged on purpose
+
+- A conversation of the satellite, and with it the responder, needs a ring.
+  It is never held on a live view.
+
 ## 0.3.1 - 2026-11-29
 
 Tested against the fake panel and, for the blueprints, as real automations

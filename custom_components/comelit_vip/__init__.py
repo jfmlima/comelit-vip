@@ -24,6 +24,7 @@ from .const import (
     CONF_KEEPALIVE_INTERVAL,
     CONF_LIVE_VIEW,
     CONF_LIVE_VIEW_SECONDS,
+    CONF_LIVE_VIEW_SOUND,
     CONF_LOG_LEVEL,
     CONF_LOG_SUBSYSTEMS,
     CONF_MONITOR_MODE,
@@ -232,6 +233,7 @@ def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
     hub.preview_on_ring = entry.options.get(CONF_PREVIEW_ON_RING, True)
     hub.prearm_ring = hub.preview_on_ring
     hub.preview_clip_seconds = float(entry.options.get(CONF_PREVIEW_CLIP_SECONDS, DEFAULT_PREVIEW_CLIP_SECONDS))
+    hub.live_view_sound = entry.options.get(CONF_LIVE_VIEW_SOUND, True)
     hub.live_view = entry.options.get(CONF_LIVE_VIEW, False)
     default_timeout = float(entry.options.get(CONF_LIVE_VIEW_SECONDS, DEFAULT_LIVE_VIEW_SECONDS))
     if default_timeout != hub.live_view_default:
