@@ -150,6 +150,9 @@
       },
       "hang_up": {
         "name": "Riaggancia"
+      },
+      "door_hold_stop": {
+        "name": "Ferma apertura porta"
       }
     },
     "binary_sensor": {
@@ -184,6 +187,15 @@
       },
       "live_until": {
         "name": "Fine del video dal vivo"
+      },
+      "cooldown_ends": {
+        "name": "Live view di nuovo possibile"
+      },
+      "last_door_release": {
+        "name": "Ultima apertura porta"
+      },
+      "debug_capture": {
+        "name": "Dimensione acquisizione debug"
       }
     },
     "assist_satellite": {
@@ -197,6 +209,9 @@
       },
       "live_view": {
         "name": "Video dal vivo"
+      },
+      "debug_capture": {
+        "name": "Acquisizione debug"
       }
     },
     "number": {
@@ -205,6 +220,9 @@
       },
       "tts_volume": {
         "name": "Volume del parlato"
+      },
+      "door_hold": {
+        "name": "Tieni la porta aperta"
       }
     }
   },

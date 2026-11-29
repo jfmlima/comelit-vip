@@ -16,7 +16,6 @@ Each part of the integration logs to a logger of its own under
 
 from __future__ import annotations
 
-import io
 import json
 import logging
 import zipfile
@@ -45,6 +44,31 @@ def logger(subsystem: str) -> logging.Logger:
     return logging.getLogger(f"{ROOT}.{subsystem}")
 
 
+_wanted: dict[str, int] = {}
+_capturing: list[logging.Handler] = []
+
+
+def wanted_level(subsystem: str) -> int:
+    """Return the level the options ask for, whatever a capture has set meanwhile."""
+    return _wanted.get(subsystem, logging.INFO)
+
+
+def capture_logs(handler: logging.Handler | None) -> None:
+    """Send every subsystem's debug lines to ``handler`` as well; None stops that. The wire trace is not touched."""
+    for old in _capturing:
+        for name in SUBSYSTEMS[:-1]:
+            logger(name).removeHandler(old)
+            logger(name).propagate = True
+    _capturing.clear()
+    if handler is not None:
+        _capturing.append(handler)
+        for name in SUBSYSTEMS[:-1]:
+            logger(name).addHandler(handler)
+            logger(name).propagate = False  # the handler passes on what the level lets through
+    for name in SUBSYSTEMS[:-1]:
+        logger(name).setLevel(logging.DEBUG if _capturing else wanted_level(name))
+
+
 def set_levels(level: str, subsystems: Iterable[str] = ()) -> None:
     """Set the log level of the chosen parts; the others go to INFO, so that causes are always in the log.
 
@@ -55,8 +79,8 @@ def set_levels(level: str, subsystems: Iterable[str] = ()) -> None:
     for name in SUBSYSTEMS:
         if name == "viper.wire":
             continue
-        wanted = LEVELS.get(level, logging.INFO) if name in chosen else logging.INFO
-        logger(name).setLevel(wanted)
+        _wanted[name] = LEVELS.get(level, logging.INFO) if name in chosen else logging.INFO
+        logger(name).setLevel(logging.DEBUG if _capturing else _wanted[name])
 
 
 class Trace(logging.Handler):
@@ -96,14 +120,15 @@ class Trace(logging.Handler):
             self.file = None
 
 
-def write_bundle(folder: Path, parts: dict[str, object], secrets: Iterable[str]) -> str:
-    """Write a zip with one file per part, each scrubbed. Blocking. Returns its path."""
+def write_bundle(folder: Path, parts: dict[str, object], secrets: Iterable[str], files: Iterable[Path] = ()) -> str:
+    """Write a zip with one file per part, each scrubbed, and the capture ``files`` as they are. Blocking. Returns its path."""
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"bundle-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}.zip"
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as bundle:
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as bundle:
         for name, content in parts.items():
             text = content if isinstance(content, str) else json.dumps(content, indent=2, default=str, ensure_ascii=False)
             bundle.writestr(name, scrub(text, secrets))
-    path.write_bytes(buffer.getvalue())
+        for file in files:
+            # Already compressed, and written without the token.
+            bundle.write(file, f"capture/{file.parent.name}/{file.name}", zipfile.ZIP_STORED)
     return str(path)

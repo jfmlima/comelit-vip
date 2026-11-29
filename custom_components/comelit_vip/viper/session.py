@@ -14,6 +14,7 @@ import logging
 import secrets
 import socket
 import struct
+from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
 from itertools import count
@@ -47,11 +48,13 @@ from .ctp import (
 )
 from .errors import ViperError
 from .frames import (
+    CLOSE_MAGIC,
     CLOSEACK_MAGIC,
     MGMT_HANDLE,
     OPEN_MAGIC,
     OPENACK_MAGIC,
     Frame,
+    encode_close_ack,
     encode_close_channel,
     encode_frame,
     encode_open_ack,
@@ -79,6 +82,7 @@ ANSWERED_CALL_TIMEOUT = 180.0
 ANSWER_CONFIRM_TIMEOUT = 1.5
 # How long the panel gets to end a call after our hang-up.
 HANGUP_TIMEOUT = 5.0
+LINGER = 90.0  # how long a call we released stays routed; a 6741W was seen to send on one for 60 s
 # After a door release inside a call, how long a refusal is waited for. The
 # panel confirms nothing; a refusal ends the call at once.
 IN_CALL_OPEN_WAIT = 0.4
@@ -147,6 +151,10 @@ class CtpConnection:
         self.handshake_lock = asyncio.Lock()
         self.answered = False
         self.hung_up = False
+        # A call of our own that we released: routed a while longer, so that
+        # what the panel still sends is answered with this connection's numbers.
+        self.closing = False
+        self.fin_answered = False
         self.keep = False  # answered on purpose: not to be hung up as a side effect
         self.answered_at: float | None = None
         self.cause: int | None = None
@@ -281,6 +289,14 @@ class ViperSession:
         self.registered_at: float | None = None
         self.refreshes = 0
         self.renewals = 0
+        # Sees every frame, in and out: direction, handle, payload, whether it is media, whether it is CTPP.
+        self.tap: Callable[[str, int, bytes, bool, bool], None] | None = None
+        # Frames that came on a call after we released it, and what to tell about each.
+        self.late_frames = 0
+        self.on_late_frame: Callable[[], None] | None = None
+        # Traffic nothing here asked for, without addresses: what kind, how often, the last few.
+        self.unsolicited: deque[dict] = deque(maxlen=50)
+        self.unsolicited_counts: dict[str, int] = {}
         self._registration: CtpConnection | None = None
         self._tearing_down = False
 
@@ -387,6 +403,8 @@ class ViperSession:
             raise ViperConnectionError("not connected")
         if self.wire.isEnabledFor(logging.DEBUG):
             self.wire.debug("tx %s", describe_frame(handle, payload, media=media))
+        if self.tap is not None:
+            self.tap("tx", handle, payload, media, handle == self._ctpp_handle)
         data = encode_frame(handle, payload)
         async with self._write_lock:
             try:
@@ -443,14 +461,18 @@ class ViperSession:
 
     # ------------------------------------------------------------------ dispatch
     async def _dispatch(self, frame: Frame) -> None:
-        if self.wire.isEnabledFor(logging.DEBUG):
+        traced = self.wire.isEnabledFor(logging.DEBUG)
+        if traced or self.tap is not None:
             media = frame.handle in self._binary_handlers or frame.handle in self._muted
             media = media or (
                 self._media_sink is not None
                 and frame.handle not in (MGMT_HANDLE, self._ctpp_handle)
                 and frame.payload[:1] != b"{"
             )
-            self.wire.debug("rx %s", describe_frame(frame.handle, frame.payload, media=media))
+            if traced:
+                self.wire.debug("rx %s", describe_frame(frame.handle, frame.payload, media=media))
+            if self.tap is not None:
+                self.tap("rx", frame.handle, frame.payload, media, frame.handle == self._ctpp_handle)
         if frame.handle == MGMT_HANDLE:
             magic, handle, name = parse_mgmt(frame.payload)
             if magic == OPENACK_MAGIC:
@@ -467,8 +489,15 @@ class ViperSession:
                     self.log.debug("unexpected incoming channel %s handle=%#06x", name, handle)
             elif magic == CLOSEACK_MAGIC:
                 pass
+            elif magic == CLOSE_MAGIC:
+                # The panel closes a channel, one of its own or one of a call that is over.
+                self.log.debug("the panel closed channel %#06x", handle)
+                self._open_handles.discard(handle)
+                self._binary_handlers.pop(handle, None)
+                await self._send_frame(MGMT_HANDLE, encode_close_ack(handle))
             else:
                 self.log.debug("unknown mgmt frame: %s", frame.payload.hex())
+                self._note_unsolicited("mgmt", frame.payload[:4].hex())
             return
 
         if frame.handle == self._ctpp_handle:
@@ -498,11 +527,13 @@ class ViperSession:
                 fut.set_result(obj)
             else:
                 self.log.debug("unsolicited JSON on handle %#06x: %s", frame.handle, obj)
+                self._note_unsolicited("json", f"{obj.get('message')}/{obj.get('message-type')}")
             return
         if self._media_sink is not None:
             self._media_sink(frame.handle, frame.payload)
             return
         self.log.debug("frame on unknown handle %#06x: %s", frame.handle, frame.payload[:32].hex())
+        self._note_unsolicited("frame", f"{len(frame.payload)} bytes")
 
     async def _dispatch_ctp(self, payload: bytes) -> None:
         try:
@@ -526,6 +557,12 @@ class ViperSession:
         if conn is not None and self._displaces(packet, conn):
             self._displace(conn)
             conn = None
+        if conn is not None and conn.closing:
+            if asyncio.get_running_loop().time() < conn.deadline:
+                await self._answer_late(conn, packet)
+                return
+            self.release_connection(conn)
+            conn = None
         if conn is not None:
             await conn.handle_incoming(packet)
             if conn.persistent and packet.opcode == OP_REGISTER_RESPONSE and not packet.is_syn:
@@ -537,10 +574,52 @@ class ViperSession:
             await self._accept_inbound(packet)
             return
         self.log.debug("CTP packet for unknown connection %s", packet.connection.hex())
+        self._note_unsolicited("ctp", self._ctp_facts(packet))
         if packet.flags & FLAG_DATA:
             await self._ack_stray(packet)
 
-    async def _ack_stray(self, packet: CtpPacket) -> None:
+    def _ctp_facts(self, packet: CtpPacket) -> str:
+        """Describe a packet without its addresses: opcode, flags, size, and whether it was meant for us."""
+        opcode = f"{packet.opcode:#06x}" if packet.opcode is not None else "none"
+        ours = "for us" if packet.destination == self.source else "not for us"
+        return f"opcode {opcode}, flags {packet.flags:#04x}, {len(packet.body)} bytes, {ours}"
+
+    def _note_unsolicited(self, kind: str, detail: str) -> None:
+        """Count traffic nothing here asked for. No addresses are kept."""
+        self.unsolicited_counts[kind] = self.unsolicited_counts.get(kind, 0) + 1
+        self.unsolicited.append({"at": datetime.now(UTC).isoformat(timespec="seconds"), "kind": kind, "what": detail})
+
+    def linger(self, conn: CtpConnection) -> None:
+        """Keep a call we released routed for ``LINGER`` seconds, to finish the panel's side of the teardown.
+
+        After our RELEASE a 6741W still sends frames on the call: a request
+        to stop the sound, and its own end of the call. Left unanswered it
+        repeats them, every 20 s for a minute, and refuses a new call as busy
+        meanwhile.
+        """
+        if self._connections.get(conn.peer_id) is not conn or conn.closing:
+            return
+        conn.closing = True
+        conn.deadline = asyncio.get_running_loop().time() + LINGER
+
+    async def _answer_late(self, conn: CtpConnection, packet: CtpPacket) -> None:
+        """Answer a frame on a call we released: acknowledge data, and close when the panel does."""
+        if not packet.body and not packet.is_fin:
+            return  # the panel's acknowledgement of our release: nothing to answer
+        self.late_frames += 1
+        self.log.debug(
+            "frame on the released call %s: %s", conn.peer_id.hex(), describe_body(packet.body) or f"flags {packet.flags:#04x}"
+        )
+        # In the panel's own numbers, as for a connection that is gone: those are the ones it accepts.
+        if packet.flags & FLAG_DATA:
+            await self._ack_stray(packet)
+        if (packet.opcode == OP_RELEASE or packet.is_fin) and not conn.fin_answered:
+            conn.fin_answered = True
+            await self._ack_stray(packet, FLAG_FIN)
+        if self.on_late_frame is not None:
+            self.on_late_frame()
+
+    async def _ack_stray(self, packet: CtpPacket, flags: int = FLAG_ACK) -> None:
         """Acknowledge data on a connection that is gone, in the panel's own terms.
 
         The panel repeats a frame until it is acknowledged with its own
@@ -552,7 +631,7 @@ class ViperSession:
         with contextlib.suppress(ViperError, ValueError):
             await self.send_ctp(
                 build_ctp_packet(
-                    flags=FLAG_ACK,
+                    flags=flags,
                     connection=peer_connection_id(packet.connection),
                     sequence=packet.acknowledgement,
                     acknowledgement=acknowledgement,
@@ -605,6 +684,7 @@ class ViperSession:
         )
         if packet.opcode != OP_INVITE:
             self.log.info("inbound CTP connection with opcode %s from %s", packet.opcode, packet.source)
+            self._note_unsolicited("ctp_open", self._ctp_facts(packet))
             with contextlib.suppress(ViperError, OSError, ValueError):
                 await conn.handle_incoming(packet)
             return
@@ -925,6 +1005,10 @@ class ViperSession:
         self.registered_at = asyncio.get_running_loop().time()
 
     def _new_connection(self, *, destination: str, source: str | None = None) -> CtpConnection:
+        # Calls we released long enough ago: their ids are free again.
+        now = asyncio.get_running_loop().time()
+        for old in [conn for conn in self._connections.values() if conn.closing and now >= conn.deadline]:
+            self.release_connection(old)
         while True:
             local = struct.pack(">H", secrets.randbelow(0x7FFE) + 1)
             peer = peer_connection_id(local)

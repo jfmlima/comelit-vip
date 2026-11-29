@@ -217,3 +217,77 @@ With a second person at the entrance and you next to the wall monitor.
    still show the ring.
 2. Move the volume slider to 150 % and to 50 % and press a quick reply each
    time during a ring or a live view.
+
+## 12. New in 0.3.3
+
+### Live transcript
+
+1. Option on, local engine chosen. Live view on, somebody speaks two short
+   sentences with a pause between them. Two visitor turns appear, each about
+   a second after its sentence.
+2. One long sentence of five seconds or more: interim text shows in italics
+   and is replaced by the final text.
+3. Background noise only, a car, the door: no turns, or note what appears.
+   The detector is a simple energy one.
+4. A quick reply appears as "Wir".
+5. After the call: last transcript. After a restart: still there.
+6. Diagnostics, `history.live_transcript`: send `end_of_speech_to_text_ms`
+   and `sound_to_interim_text_ms`.
+
+### The pause after a call, and the sound
+
+1. Live view on, wait for the timeout. Note `first_video_ms`,
+   `first_audio_ms` and `audio_nudges` of that call.
+2. Switch on again at once: refused, with the seconds left. No call, no trip
+   of the bus guard. **Wieder möglich** counts down.
+3. When it is over, switch on again: the call comes up.
+4. In the log of `link` at debug, or in the capture: lines `frame on the
+   released call`. None, or a few within seconds, means the panel lets go
+   now. Lines for a minute mean it does not: send them.
+5. `history.unsolicited.frames_on_released_calls` and whether any
+   `unknown connection` line is left.
+
+### A better picture: step by step
+
+Each step is one live view of 20 s, sound off to keep the steps the same,
+with the pause in between. Set the three options, switch on, let it run to
+the timeout, then note from `calls_of_our_own.recent[-1].video`: `width`,
+`height`, `fields`, `fps`, `kbps`, `key_frame_interval_s`, `sequence_gaps`,
+`withheld_after_loss_s`, and how it looks.
+
+| Step | Size | Frame rate | Rate | Known or expected |
+|---|---|---|---|---|
+| A | 320x240 | 16 | auto | the baseline: 320x240, 16 fps, 230 kbit/s |
+| B | 800x480 | 16 | auto | 640x240, 15 fps, 1080 kbit/s |
+| C | 640x480 | 16 | auto | untried: 640x480 would be the full picture |
+| D | 640x240 | 16 | auto | untried: the same as B, asked for by name |
+| E | 800x480 | 25 | auto | untried: more pictures a second |
+| F | 800x480 | 16 | 512 | untried: the same picture at half the rate |
+| G | 320x240 | 25 | 512 | untried: the small picture, smoother and less blocky |
+
+For B and D set `style: "video {aspect-ratio: 4/3; object-fit: fill}"` on
+the card, or the picture is squashed. Stop at a step that makes the panel
+refuse the call, and go back to A. Keep what looks best; the default stays A
+until a step is confirmed.
+
+### The door record and the hold. By you, at the door
+
+1. One press, hold at 0. `sensor.*_last_door_release` shows the time, `ok`,
+   `idle`, your name and the latency. The logbook has one entry.
+2. Hold at 15. One press. Count the buzzes: five, three seconds apart. Does
+   the door stay open for the whole time, or does it lock between buzzes? If
+   it locks between them, set **Time between the releases of a hold** to the
+   length of one buzz.
+3. Press again after 10 s: it goes on for another 15 s, no double buzz.
+4. Press **Offenhalten beenden**: no further buzz.
+5. During a ring: press once. The first release goes inside the call; note
+   whether the later ones are heard.
+6. Feel the strike after a 30 s hold. Warm is a reason for a shorter hold.
+
+### Other flats and the entrance door
+
+1. Debug capture on for some days.
+2. Note the times when a neighbour opened the entrance door for a visitor.
+3. Run `tools/capture_summary.py`. `not addressed to us: 0` and no unknown
+   frames at those times: the monitor does not pass it on, and it cannot be
+   done. Anything else: send the summary, not the capture.

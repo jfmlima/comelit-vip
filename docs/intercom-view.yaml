@@ -41,6 +41,10 @@
             - entity: sensor.comelit_intercom_live_view_ends
               name: Endet
               format: relative
+            # After a call the panel needs a while; until then the switch refuses.
+            - entity: sensor.comelit_intercom_live_view_possible_again
+              name: Wieder möglich
+              format: relative
             - entity: number.comelit_intercom_speaking_volume
               name: Sprechlautstärke
         - type: horizontal-stack
@@ -94,3 +98,54 @@
                 perform_action: comelit_vip.quick_reply
                 data:
                   reply: 3
+        # The live transcript of the call that is up, or the last call's when
+        # none is. Needs the option "Live transcript of what the visitor says".
+        - type: markdown
+          title: Transkript
+          content: >-
+            {% set live = 'sensor.comelit_intercom_live_transcript' %}
+            {% set last = 'sensor.comelit_intercom_last_transcript' %}
+            {% set active = state_attr(live, 'active') %}
+            {% set src = live if active else last %}
+            {% set turns = state_attr(src, 'turns') or [] %}
+            {% if active %}**Gespräch läuft**{% elif turns %}**Letztes Gespräch**
+            {{ (state_attr(last, 'at') | as_datetime | as_local).strftime('%d.%m. %H:%M') if state_attr(last, 'at') else '' }}{% else %}Noch kein Transkript.{% endif %}
+
+            {% for turn in turns %}
+            `{{ (turn.t | as_datetime | as_local).strftime('%H:%M:%S') }}`
+            **{{ 'Besuch' if turn.who == 'visitor' else 'Wir' }}:** {{ turn.text }}
+
+            {% endfor %}
+            {% if active and state_attr(live, 'partial') %}*… {{ state_attr(live, 'partial') }}*{% endif %}
+
+            {% set recent = state_attr(last, 'recent') or [] %}
+            {% if recent %}**Frühere Gespräche**
+
+            {% for call in recent %}
+            - {{ (call.at | as_datetime | as_local).strftime('%d.%m. %H:%M') if call.at else '' }}
+            ({{ call.turns }}): {{ call.preview }}
+            {% endfor %}{% endif %}
+        # The door: how long a press keeps it released, a stop, and the record
+        # of what was sent. The panel does not say whether the door opened.
+        - type: entities
+          title: Tür
+          entities:
+            - entity: number.comelit_intercom_hold_the_door_open
+              name: Offen halten
+            - entity: button.comelit_intercom_stop_holding_the_door
+              name: Offenhalten beenden
+            - entity: sensor.comelit_intercom_last_door_release
+              name: Zuletzt geöffnet
+              format: relative
+        - type: markdown
+          title: Türöffnungen
+          content: >-
+            {% set releases = state_attr('sensor.comelit_intercom_last_door_release', 'releases') or [] %}
+            {% if not releases %}Noch keine.{% endif %}
+            {% for r in releases[:10] %}
+            - {{ (r.at | as_datetime | as_local).strftime('%d.%m. %H:%M:%S') }}
+            **{{ r.door }}** · {{ 'geöffnet' if r.result == 'ok' else r.result }}
+            · {{ r.by }} · {{ r.path }} · {{ r.latency_ms }} ms{% if r.pulses %}
+            · {{ r.hold_s | round(0) }} s gehalten, {{ r.pulses }} Impulse{% endif %}
+
+            {% endfor %}

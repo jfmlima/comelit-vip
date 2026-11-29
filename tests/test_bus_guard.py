@@ -181,9 +181,14 @@ async def test_frames_of_a_gone_connection_are_acknowledged_in_the_panels_terms(
     panel.ack_log.clear()
 
     await panel._send_ctp(connection, bytes((0, OP_RELEASE, 0)), FLAG_DATA, sequence=0x6F, acknowledgement=0x0E)
-    await until(lambda: bool(panel.ack_log))
+    await until(lambda: len(panel.ack_log) == 2)
 
-    assert panel.ack_log == [(FLAG_ACK, peer_connection_id(connection), 0x0E, 0x70)]
+    # Acknowledged, and closed from our side too: the panel's end of the call gets its FIN.
+    assert panel.ack_log == [
+        (FLAG_ACK, peer_connection_id(connection), 0x0E, 0x70),
+        (FLAG_FIN, peer_connection_id(connection), 0x0E, 0x70),
+    ]
+    assert session.late_frames == 1
 
 
 async def test_no_media_ends_the_call_within_seconds(session, panel, monkeypatch):

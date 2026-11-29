@@ -109,7 +109,10 @@ is the one to use for reliable events.
 | Visitor classification from the picture | added | In the responder blueprint, through an AI task. |
 | Transcripts | added | Opt-in. Satellite conversations only. |
 | Speaker identification | added, experimental | Opt-in, local service only. |
-| Transcribing calls a person takes | not implemented | There is no speech-to-text on those. |
+| Releases of the entrance door by other flats | no evidence | Nothing known shows the monitor passing them on. The debug capture and `tools/capture_summary.py` settle it. |
+| Holding a door open | added | Releases repeated for up to 30 s. The command has no duration. |
+| Record of door releases | added | What Home Assistant sent. The panel confirms no door state. |
+| Live transcript of the visitor | added | Opt-in. Any call with its sound open, through a local speech-to-text engine. |
 | Notification with picture, clip and single-use buttons | added | Blueprint. |
 | Log level, protocol trace, debug bundle | added | From the UI. |
 

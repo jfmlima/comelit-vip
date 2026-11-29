@@ -39,6 +39,7 @@ from collections.abc import AsyncIterator, Callable, Coroutine
 
 from .ctp import (
     FLAG_DATA,
+    FLAG_DATA_FIN,
     FLAG_SYN,
     OP_CAPABILITIES,
     OP_MEDIA_REQUEST,
@@ -50,7 +51,7 @@ from .ctp import (
 )
 from .h264 import VideoGate
 from .rtp import RtpPacket, build_rtp_packet, parse_rtp_packet
-from .session import CtpConnection, ViperError, ViperSession, ViperTimeoutError
+from .session import CtpConnection, ViperError, ViperRefusedError, ViperSession, ViperTimeoutError
 from .tasks import end_task
 
 _LOGGER = logging.getLogger(__name__)
@@ -70,6 +71,8 @@ TALK_SILENCE = b"\xd5" * TALK_FRAME
 SPEECH_MAX = 8000 * 60  # a minute of speech waiting to be said
 # After our audio request, how long the panel's own is waited for.
 PANEL_AUDIO_WAIT = 3.0
+# On a call of our own with no sound yet: wait, then ask again; the second time with the voice status.
+AUDIO_NUDGES = ((0.5, False), (1.0, True), (2.0, True))
 # Sound comes fifty times a second; a pause this long means the call is gone.
 VOICE_MEDIA_SILENCE = 5.0
 
@@ -109,6 +112,8 @@ class VideoCall:
         logger: logging.Logger | None = None,
         inbound: CtpConnection | None = None,
         sound: bool = False,
+        size: tuple[int, int] | None = None,
+        fps: int = VIDEO_FPS,
     ) -> None:
         self.session = session
         self.target = target
@@ -128,6 +133,7 @@ class VideoCall:
         self.talk_sent = 0
         self._talk_buffer = bytearray()
         self._speech = bytearray()
+        self.speech_started_at: float | None = None  # when the first frame of the utterance went out
         self._talker: asyncio.Task | None = None
         self._audio_offered = 0
         self.queue_drops = 0
@@ -135,10 +141,16 @@ class VideoCall:
         self.first_video_at: float | None = None
         self.first_audio_at: float | None = None
         self.voice_asked_at: float | None = None
+        self.opened = False  # a call of our own that the panel accepted
+        # How often the sound was asked for again because none came, and after which of them it came.
+        self.audio_nudges = 0
         self._voice_conn: CtpConnection | None = None
         self.log = logger or _LOGGER
-        self.resolution = HD_RESOLUTION if hd else SD_RESOLUTION
-        self.bitrate = (HD_BITRATE if hd else 0) if bitrate is None else bitrate
+        # What is asked for. The panel rounds it to a mode it has; what came is in the video report.
+        self.resolution = size or (HD_RESOLUTION if hd else SD_RESOLUTION)
+        large = self.resolution != SD_RESOLUTION
+        self.bitrate = (HD_BITRATE if large else 0) if bitrate is None else bitrate
+        self.fps = fps
         self.conn: CtpConnection | None = None
         self.udp_handle: int | None = None
         self.audio_handle: int | None = None
@@ -162,6 +174,7 @@ class VideoCall:
         self._watcher: asyncio.Task | None = None
         self._media_watcher: asyncio.Task | None = None
         self._refresher: asyncio.Task | None = None
+        self._nudger: asyncio.Task | None = None
         self._last_media: float | None = None
         # What the panel still has to be told, if a close was cut short.
         self._release_conn: CtpConnection | None = None
@@ -219,11 +232,17 @@ class VideoCall:
             if self.sound:
                 # The order of an answered ring, at the setup of our own call:
                 # a panel has been seen to ignore a voice status that comes later.
-                await self._voice_on(conn)
+                await self._voice_on(conn, offered=True)
             else:
                 await self._request_video()
+            self.opened = True
             self._start_tasks(self._watch_release())
-        except BaseException:
+        except BaseException as err:
+            if isinstance(err, ViperRefusedError):
+                # The panel ended it, for instance as busy: that is answered with a FIN, not with a release of our own.
+                self.released = True
+                self.release_cause = err.cause
+                self.end_reason = f"the panel refused the call (cause {err.cause})"
             await self.close()
             raise
 
@@ -278,11 +297,18 @@ class VideoCall:
             return
         await self._voice_on(conn)
 
-    async def _voice_on(self, conn: CtpConnection) -> None:
-        """Audio request, the panel's own audio request, voice status on, audio request again, video request."""
+    async def _voice_on(self, conn: CtpConnection, *, offered: bool = False) -> None:
+        """Audio request, the panel's own audio request, voice status on, audio request again, video request.
+
+        ``offered``: the audio request went out already and the panel
+        answered it, as at the setup of a call of our own. It is not sent a
+        second time before the voice status, so the order is the same as on
+        an answered ring.
+        """
         self.voice_asked_at = asyncio.get_running_loop().time()
         offer = _AUDIO_OFFER + struct.pack("<H", self.audio_handle) + b"\x00\x00"
-        await conn.send(offer, FLAG_DATA)
+        if not offered:
+            await conn.send(offer, FLAG_DATA)
         if self.inbound is not None:
             # The panel usually sends its own audio request right after the answer.
             with contextlib.suppress(TimeoutError):
@@ -299,6 +325,27 @@ class VideoCall:
         await self._request_video()
         if not self._closed:
             self._talker = asyncio.create_task(self._talk(), name="comelit_vip.call_talk")
+            if self.inbound is None:
+                self._nudger = asyncio.create_task(self._nudge_audio(conn, offer, address), name="comelit_vip.call_nudge")
+
+    async def _nudge_audio(self, conn: CtpConnection, offer: bytes, address: str) -> None:
+        """Ask for the sound again if none has come.
+
+        On a call of our own a 6741W was seen to send its first sound 5.5 s
+        after the setup, 4 s after the first video. First the audio request
+        alone, then the voice status with it. ``audio_nudges`` and the time
+        of the first sound tell whether either helped. The waits add up: at
+        0.5 s, 1.5 s and 3.5 s after the setup.
+        """
+        for delay, with_status in AUDIO_NUDGES:
+            await asyncio.sleep(delay)
+            if self.first_audio_at is not None or self._closed or conn.closing or conn.failed:
+                return
+            self.audio_nudges += 1
+            with contextlib.suppress(ViperError, OSError):
+                if with_status:
+                    await conn.send(build_voice_status(address, True), FLAG_DATA)
+                await conn.send(offer, FLAG_DATA)
 
     async def _watch_inbound(self, conn: CtpConnection) -> None:
         """Finish when the ring this call takes part in is over."""
@@ -325,6 +372,8 @@ class VideoCall:
         """Queue G.711 A-law speech, a whole sentence at a time. It is said before anything from a microphone."""
         if not self.voice or self._closed:
             return
+        if not self._speech:
+            self.speech_started_at = None  # a new utterance: timed from its first frame
         self._speech += alaw[: max(SPEECH_MAX - len(self._speech), 0)]
 
     @property
@@ -350,6 +399,8 @@ class VideoCall:
             if self._speech:
                 payload = bytes(self._speech[:TALK_FRAME]).ljust(TALK_FRAME, TALK_SILENCE[:1])
                 del self._speech[:TALK_FRAME]
+                if self.speech_started_at is None:
+                    self.speech_started_at = loop.time()
             elif len(self._talk_buffer) >= TALK_FRAME:
                 payload = bytes(self._talk_buffer[:TALK_FRAME])
                 del self._talk_buffer[:TALK_FRAME]
@@ -452,7 +503,7 @@ class VideoCall:
         if self.conn is None or self.video_handle is None:
             return
         await self.conn.send(
-            _VIDEO_OFFER + struct.pack("<H", self.video_handle) + _video_settings(self.resolution, self.bitrate),
+            _VIDEO_OFFER + struct.pack("<H", self.video_handle) + _video_settings(self.resolution, self.bitrate, self.fps),
             FLAG_DATA,
         )
 
@@ -474,7 +525,23 @@ class VideoCall:
 
     def video_report(self) -> dict:
         """Return what this call's video was like."""
-        return {**self.gate.report(self._last_media or 0.0), "queue_drops": self.queue_drops}
+        report = self.gate.report(self._last_media or 0.0)
+        width, height = report.get("width"), report.get("height")
+        half_height = bool(width and height and (report.get("fields") or width / height > 2.2))
+        return {
+            **report,
+            "queue_drops": self.queue_drops,
+            # What was asked for, next to what came (width, height, fps and kbps above).
+            "requested": {
+                "width": self.resolution[0],
+                "height": self.resolution[1],
+                "fps": self.fps,
+                "rate": self.bitrate,
+            },
+            "granted_as_requested": (width, height) == self.resolution if width else None,
+            # One field of an interlaced picture per frame: half the lines. Show it at 4:3.
+            "half_height_fields": half_height,
+        }
 
     async def _refresh_video(self) -> None:
         """Repeat the video request before the panel's media lease runs out."""
@@ -550,7 +617,8 @@ class VideoCall:
             if self.inbound is not None:
                 conn = None  # the ring belongs to the session
             if conn is not None:
-                self.session.release_connection(conn)
+                # Still routed: the panel's last frames are answered on this connection.
+                self.session.linger(conn)
             self._release_conn = conn
             self._pending_handles = handles
             self._signal_end()
@@ -559,10 +627,10 @@ class VideoCall:
                 self.log.debug("video of the call to %s: %s", self.target, self.video_report())
             if self.on_close is not None:
                 self.on_close()
-        for task in (self._watcher, self._media_watcher, self._refresher, self._talker):
+        for task in (self._watcher, self._media_watcher, self._refresher, self._talker, self._nudger):
             if task is not None:
                 await end_task(task)
-        self._watcher = self._media_watcher = self._refresher = self._talker = None
+        self._watcher = self._media_watcher = self._refresher = self._talker = self._nudger = None
         if self._voice_conn is not None:
             voice_conn, self._voice_conn = self._voice_conn, None
             if not voice_conn.ended.is_set() and not voice_conn.failed and not self.released:
@@ -577,7 +645,9 @@ class VideoCall:
                     # The panel ended the call; a FIN answers that. A RELEASE of our own would be a second hang-up.
                     await self._release_conn.fin()
                 else:
-                    await self._release_conn.send(struct.pack(">HB", OP_RELEASE, 0), FLAG_DATA)
+                    # With the FIN, as the hang-up of an answered ring: without it
+                    # the panel was seen to keep the call for another minute.
+                    await self._release_conn.send(struct.pack(">HB", OP_RELEASE, 0), FLAG_DATA_FIN)
             self._release_conn = None
         while self._pending_handles:
             with contextlib.suppress(ViperError, OSError, ConnectionError):
@@ -592,8 +662,13 @@ class VideoCall:
         await self.close()
 
 
-def _video_settings(resolution: tuple[int, int], bitrate: int) -> bytes:
-    """Pack the settings block of a video media offer: the largest accepted picture, then the requested one."""
+def _video_settings(resolution: tuple[int, int], bitrate: int, fps: int = VIDEO_FPS) -> bytes:
+    """Pack the settings block of a video media offer.
+
+    The largest payload, the rate, the largest accepted picture, the
+    requested one, the frame rate. The app sends 800x480 twice, rate 1000 and
+    16 for its "HD", and 320x240 twice with rate 0 otherwise.
+    """
     width, height = resolution
     limit_width, limit_height = MAX_RESOLUTION
-    return struct.pack("<HIHHHHBB", MAX_PAYLOAD, bitrate & 0xFFFFFFFF, limit_width, limit_height, width, height, VIDEO_FPS, 0)
+    return struct.pack("<HIHHHHH", MAX_PAYLOAD, bitrate & 0xFFFFFFFF, limit_width, limit_height, width, height, fps & 0xFFFF)

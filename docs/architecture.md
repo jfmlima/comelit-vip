@@ -291,6 +291,64 @@ stateDiagram-v2
     Refused --> [*]
 ```
 
+## 8. Live transcript
+
+Logger `satellite`, lengths and times only. `transcript.py`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Off
+    Off --> Idle: option on, engine local or allowed
+    Idle --> CallOpen: ring or live view with sound starts, engine woken with silence
+    CallOpen --> Listening: sound frames arrive, noise level followed
+    Listening --> Speaking: a frame louder than the noise, stream to the engine opened with 200 ms of pre-roll
+    Speaking --> Speaking: frame streamed as it arrives
+    Speaking --> Speaking: every 1.5 s an interim transcription, attribute partial
+    Speaking --> Finishing: pause of 500 ms, or 10 s reached
+    Finishing --> Listening: engine answers, turn added, event transcript_segment
+    Listening --> Listening: we say something, turn wir added from the known text
+    CallOpen --> Paused: the satellite converses, its pipeline hands over the visitor's text
+    Paused --> Listening: conversation over
+    Listening --> Kept: call ends
+    Speaking --> Kept: call ends, the open utterance is finished first
+    Kept --> Idle: turns stored with the history, last transcript sensor updated
+```
+
+## 9. Holding a door open, and the pause after a call
+
+Logger `door`. A hold is pulses, never a held relay.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Releasing: press
+    Releasing --> Idle: failed, or hold is 0, or the bus guard is tripped
+    Releasing --> Holding: first release accepted, hold above 0
+    Holding --> Holding: every 3 s one more release, by the cheapest valid path
+    Holding --> Holding: a ring is up and not answered, release skipped
+    Holding --> Holding: press again, the time starts again
+    Holding --> Idle: time up, or the longest hold reached
+    Holding --> Idle: stop button
+    Holding --> Idle: the panel refuses, or the link is down, or the bus guard trips
+```
+
+Logger `link` and `bus_guard`. After a call of our own.
+
+```mermaid
+sequenceDiagram
+    participant HA as Home Assistant
+    participant P as Panel
+    HA->>P: voice status off, stop audio, if the sound was open
+    HA->>P: RELEASE with FIN
+    Note over HA: the connection stays routed for 90 s, the pause of 20 s starts
+    P-->>HA: frames on the old call, if any
+    HA->>P: ACK in the panel's numbers, FIN for its end of the call
+    Note over HA: each such frame puts the next call off by 5 s
+    HA->>P: next call, only after the pause
+    P-->>HA: RELEASE busy within 90 s
+    Note over HA: no strike for the bus guard, the pause starts again
+```
+
 ## Protocol exchanges
 
 Logger `viper.wire` for the frames. Every frame is
@@ -556,6 +614,8 @@ flowchart LR
         A2["something said"] --> H2["bus spoken"]
         A3["conversation over"] --> H3["bus conversation_transcript, switch responder_mode attributes"]
         A4["voice compared"] --> H4["bus speaker_identified"]
+        A6["utterance transcribed, or something said"] --> H6["sensor live_transcript, bus transcript_segment"]
+        A7["call with a transcript over"] --> H7["sensor last_transcript"]
         A5["satellite state"] --> H5["assist_satellite entity idle, listening, processing, responding"]
     end
 ```

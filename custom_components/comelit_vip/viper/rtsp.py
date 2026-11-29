@@ -67,6 +67,7 @@ CALL_BUDGET = 45.0
 BUDGET_WINDOW = 60.0
 COOLDOWN = 30.0
 COOLDOWN_MAX = 600.0
+REFUSAL_LOG_INTERVAL = 60.0
 
 CallFactory = Callable[[str], Awaitable[VideoCall]]
 
@@ -280,6 +281,9 @@ class RtspRelay:
         # Says whether a call towards a target is free of charge for the bus:
         # one that joins a ring holds nothing the ring does not hold already.
         self.guard_exempt: Callable[[str], bool] | None = None
+        # Says whether a call that could not be placed is no fault of the bus, so that it is no strike.
+        self.busy_forgiven: Callable[[Exception], bool] | None = None
+        self._refusal_logged = -REFUSAL_LOG_INTERVAL
         self.talk_packets = 0
         self.waiting_for_key = 0  # video packets not sent to a viewer that had no key frame yet
         # Somebody uses the call without an RTSP connection, for example to say something.
@@ -418,7 +422,9 @@ class RtspRelay:
                     else:
                         self.log.warning("could not restart the video call towards %s: %s", episode.target, err)
                     failed = True
-                    if not exempt:
+                    # Refused because the panel is still ending our last call: not a strike.
+                    forgiven = self.busy_forgiven is not None and self.busy_forgiven(err)
+                    if not exempt and not forgiven:
                         self.guard.trip(loop.time(), f"the call towards {episode.target} could not be placed ({err})")
                     return
                 finally:
@@ -828,7 +834,12 @@ class RtspRelay:
         try:
             await self._ensure_call(target)
         except RelayBusyError as err:
-            self.log.info("refusing an RTSP client: %s", err)
+            # A card that is refused tries again every second: one line a minute, the rest at debug.
+            now = asyncio.get_running_loop().time()
+            quiet = now - self._refusal_logged < REFUSAL_LOG_INTERVAL
+            if not quiet:
+                self._refusal_logged = now
+            self.log.log(logging.DEBUG if quiet else logging.INFO, "refusing an RTSP client: %s", err)
             await self._reply(writer, 503, "Service Unavailable", cseq)
             return False
         except RelayClosedError as err:

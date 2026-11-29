@@ -38,6 +38,8 @@ CONF_TALK_GAIN: Final = "talk_gain"
 DEFAULT_QUICK_REPLIES: Final = ("Ich komme gleich.", "Bitte legen Sie das Paket vor die Tür.", "Einen Moment bitte.")
 DEFAULT_TALK_GAIN: Final = 100  # percent
 MAX_QUICK_REPLIES: Final = 8
+# A cleared field keeps what was stored, so that saving the form never wipes the replies. This line means none.
+NO_QUICK_REPLIES: Final = "-"
 SPEAK_MAX_SECONDS: Final = 30
 # How long the satellite may converse with a visitor in one call.
 CONF_CONVERSATION_SECONDS: Final = "conversation_seconds"
@@ -47,9 +49,23 @@ MAX_CONVERSATION_SECONDS: Final = 85  # the panel ends a call about 90 s after t
 # Transcripts and speaker identification are opt-in each, and off by default.
 CONF_LOG_LEVEL: Final = "log_level"
 CONF_LOG_SUBSYSTEMS: Final = "log_subsystems"
+CONF_CALL_COOLDOWN: Final = "call_cooldown"
+DEFAULT_CALL_COOLDOWN: Final = 20
+MAX_CALL_COOLDOWN: Final = 120
+CONF_CAPTURE_DAYS: Final = "capture_days"
+CONF_CAPTURE_MAX_MB: Final = "capture_max_mb"
+CONF_CAPTURE_BUNDLE_HOURS: Final = "capture_bundle_hours"
 CONF_TRACE_MINUTES: Final = "trace_minutes"
 CONF_TRACE_FILE: Final = "trace_file"
 DEFAULT_TRACE_MINUTES: Final = 30
+# A live transcript of what the visitor says. Opt-in.
+CONF_LIVE_TRANSCRIPT: Final = "live_transcript"
+CONF_TRANSCRIPT_STT: Final = "transcript_stt"
+CONF_TRANSCRIPT_VAD_MS: Final = "transcript_vad_ms"
+CONF_TRANSCRIPT_INTERIM: Final = "transcript_interim"
+CONF_TRANSCRIPT_CLOUD_OK: Final = "transcript_cloud_ok"
+DEFAULT_TRANSCRIPT_VAD_MS: Final = 500
+EVENT_TRANSCRIPT_SEGMENT: Final = "transcript_segment"
 CONF_TRANSCRIPTS: Final = "transcripts"
 CONF_TRANSCRIPT_DAYS: Final = "transcript_days"
 DEFAULT_TRANSCRIPT_DAYS: Final = 30
@@ -80,7 +96,20 @@ CONF_LIVE_VIEW_SECONDS: Final = "live_view_seconds"
 CONF_LIVE_VIEW_SOUND: Final = "live_view_sound"
 # Ask the panel for its larger picture. What a panel sends then is its own
 # matter; a 6741W is reported to send 640x240 fields. Off until tried.
-CONF_VIDEO_HD: Final = "video_hd"
+CONF_VIDEO_HD: Final = "video_hd"  # before 0.3.3; read when no size is stored
+CONF_VIDEO_SIZE: Final = "video_size"
+CONF_VIDEO_FPS: Final = "video_fps"
+CONF_VIDEO_BITRATE: Final = "video_bitrate"
+# What a 6741W is known to give: 320x240, and 640x240 fields for the 800x480 request. The others are to be tried.
+VIDEO_SIZES: Final = ["320x240", "640x240", "640x480", "800x480"]
+DEFAULT_VIDEO_SIZE: Final = "320x240"
+DEFAULT_VIDEO_FPS: Final = 16
+VIDEO_BITRATES: Final = ["auto", "0", "512", "1000", "1024"]
+CONF_DOOR_HOLD: Final = "door_hold_seconds"
+CONF_DOOR_HOLD_INTERVAL: Final = "door_hold_interval"
+MAX_DOOR_HOLD: Final = 30
+DEFAULT_DOOR_HOLD_INTERVAL: Final = 3
+EVENT_DOOR_HOLD_ENDED: Final = "door_hold_ended"
 DEFAULT_LIVE_VIEW_SECONDS: Final = 30
 MIN_LIVE_VIEW_SECONDS: Final = 10
 MAX_LIVE_VIEW_SECONDS: Final = 120

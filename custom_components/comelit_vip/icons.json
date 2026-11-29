@@ -37,6 +37,9 @@
       },
       "debug_bundle": {
         "default": "mdi:folder-zip"
+      },
+      "door_hold_stop": {
+        "default": "mdi:door-closed-lock"
       }
     },
     "sensor": {
@@ -54,6 +57,21 @@
       },
       "live_until": {
         "default": "mdi:timer-sand"
+      },
+      "live_transcript": {
+        "default": "mdi:text-box-outline"
+      },
+      "last_transcript": {
+        "default": "mdi:text-box-check-outline"
+      },
+      "cooldown_ends": {
+        "default": "mdi:timer-sand"
+      },
+      "last_door_release": {
+        "default": "mdi:door-open"
+      },
+      "debug_capture": {
+        "default": "mdi:harddisk"
       }
     },
     "binary_sensor": {
@@ -79,6 +97,9 @@
         "state": {
           "on": "mdi:video"
         }
+      },
+      "debug_capture": {
+        "default": "mdi:record-circle-outline"
       }
     },
     "select": {
@@ -92,6 +113,9 @@
       },
       "tts_volume": {
         "default": "mdi:volume-high"
+      },
+      "door_hold": {
+        "default": "mdi:timer-lock-open-outline"
       }
     }
   },

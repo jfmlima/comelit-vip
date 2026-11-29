@@ -207,7 +207,8 @@ async def test_open_cancelled_cleans_up(session, panel):
     assert call.conn is None
     assert session._binary_handlers == {}
     assert session._incoming_channel_handler is None
-    assert len(session._connections) == 1, "only the registration remains"
+    live = [conn for conn in session._connections.values() if not conn.closing]
+    assert len(live) == 1, "only the registration remains, and the call that is being let go"
 
 
 async def test_panel_opened_handle_not_reused(session, panel):

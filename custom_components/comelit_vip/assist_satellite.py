@@ -34,6 +34,7 @@ from . import ComelitVipEntry
 from .const import SPEAKER_SAMPLE_SECONDS
 from .entity import ComelitVipEntity
 from .hub import ComelitVipHub
+from .speech import WavToAlaw
 from .viper.session import ViperError
 
 _LOGGER = logging.getLogger(f"{__package__}.satellite")
@@ -92,6 +93,7 @@ class ComelitVipSatellite(ComelitVipEntity, AssistSatelliteEntity):
         """Tell the hub who speaks for it."""
         await super().async_added_to_hass()
         self.hub.satellite = self
+        self.hub._spawn(self.hub.async_prepare_replies(), "comelit_vip.prepare_replies")
 
     async def async_will_remove_from_hass(self) -> None:
         """Leave the hub."""
@@ -127,20 +129,51 @@ class ComelitVipSatellite(ComelitVipEntity, AssistSatelliteEntity):
         """Take a wake word configuration: nothing to set."""
 
     # ------------------------------------------------------------------ speaking
-    async def _alaw(self, token: str | None, url: str | None) -> bytes:
-        """Fetch a sound, by its TTS token or its URL, as A-law."""
+    async def _alaw(self, token: str | None, url: str | None) -> AsyncIterator[bytes]:
+        """Fetch a sound, by its TTS token or its URL, as A-law, in pieces as it becomes ready.
+
+        Speech that comes as 16 bit WAV is converted here while the engine
+        is still making it, so the first words go out before the last are
+        rendered. Anything else goes through ffmpeg as a whole.
+        """
         stream = tts.async_get_stream(self.hass, token) if token else None
-        if stream is not None:
-            data = b"".join([chunk async for chunk in stream.async_stream_result()])
-            return await self.hub.to_alaw(data=data)
-        if not url:
-            raise ViperError("there is no sound to play")
-        return await self.hub.to_alaw(source=url)
+        if stream is None:
+            if not url:
+                raise ViperError("there is no sound to play")
+            yield await self.hub.to_alaw(source=url)
+            return
+        gain = self.hub.talk_gain if self.hub._gain_once is None else self.hub._gain_once
+        whole = bytearray()
+        try:
+            wav: WavToAlaw | None = WavToAlaw(gain / 100)
+        except ValueError:
+            wav = None
+        async for chunk in stream.async_stream_result():
+            if wav is None:
+                whole += chunk
+                continue
+            try:
+                alaw = wav.feed(chunk)
+            except ValueError:
+                whole += wav.buffer
+                wav = None
+                continue
+            if alaw:
+                yield alaw
+        if wav is not None and not wav.started:
+            whole += wav.buffer  # too short to tell: let ffmpeg say what it is
+            wav = None
+        if wav is None:
+            yield await self.hub.to_alaw(data=bytes(whole))
+
+    async def async_render(self, text: str) -> bytes:
+        """Render a text with this satellite's voice, without saying it."""
+        announcement = await self._resolve_announcement_media_id(text, None)
+        return b"".join([chunk async for chunk in self._alaw(announcement.tts_token, announcement.media_id)])
 
     async def _say(self, token: str | None, url: str | None, text: str | None, by: str) -> None:
         self.hub.speakable_ring()  # fail before the sound is fetched
-        alaw = await self._alaw(token, url)
-        await self.hub.async_say(alaw, by=by, text=text)
+        await self.hub.async_say(self._alaw(token, url), by=by, text=text)
 
     async def async_announce(self, announcement: AssistSatelliteAnnouncement) -> None:
         """Say an announcement at the entrance. The chime before it is left out: the visitor rang, they are listening."""
@@ -204,6 +237,7 @@ class ComelitVipSatellite(ComelitVipEntity, AssistSatelliteEntity):
                     self._extra_system_prompt = f"Voice recognition says the visitor is {speaker}."
             if heard:
                 self._note("visitor", heard)
+                self.hub.transcript.add("visitor", heard)  # the pipeline listened; no second recognition
             if reply:
                 self._note("agent", reply)
             if self._turn.get("token") and not ring.ended.is_set():

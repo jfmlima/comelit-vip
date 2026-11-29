@@ -17,11 +17,19 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from . import debug
+from .capture import DEFAULT_BUNDLE_HOURS, DEFAULT_MAX_MB
 from .const import (
     CONF_CALL_BUDGET,
+    CONF_CALL_COOLDOWN,
+    CONF_CAPTURE_BUNDLE_HOURS,
+    CONF_CAPTURE_DAYS,
+    CONF_CAPTURE_MAX_MB,
     CONF_CONVERSATION_SECONDS,
+    CONF_DOOR_HOLD,
+    CONF_DOOR_HOLD_INTERVAL,
     CONF_EXPOSE_STREAM,
     CONF_KEEPALIVE_INTERVAL,
+    CONF_LIVE_TRANSCRIPT,
     CONF_LIVE_VIEW,
     CONF_LIVE_VIEW_SECONDS,
     CONF_LIVE_VIEW_SOUND,
@@ -46,12 +54,21 @@ from .const import (
     CONF_TOKEN,
     CONF_TRACE_FILE,
     CONF_TRACE_MINUTES,
+    CONF_TRANSCRIPT_CLOUD_OK,
     CONF_TRANSCRIPT_DAYS,
+    CONF_TRANSCRIPT_INTERIM,
+    CONF_TRANSCRIPT_STT,
+    CONF_TRANSCRIPT_VAD_MS,
     CONF_TRANSCRIPTS,
+    CONF_VIDEO_BITRATE,
+    CONF_VIDEO_FPS,
     CONF_VIDEO_HD,
+    CONF_VIDEO_SIZE,
     CONF_WEB_PORT,
     DEFAULT_CALL_BUDGET,
+    DEFAULT_CALL_COOLDOWN,
     DEFAULT_CONVERSATION_SECONDS,
+    DEFAULT_DOOR_HOLD_INTERVAL,
     DEFAULT_LIVE_VIEW_SECONDS,
     DEFAULT_PORT,
     DEFAULT_PREVIEW_CLIP_SECONDS,
@@ -61,13 +78,17 @@ from .const import (
     DEFAULT_TALK_GAIN,
     DEFAULT_TRACE_MINUTES,
     DEFAULT_TRANSCRIPT_DAYS,
+    DEFAULT_TRANSCRIPT_VAD_MS,
+    DEFAULT_VIDEO_FPS,
     DEFAULT_WEB_PORT,
     DOMAIN,
     GRAB_MAX_SECONDS,
     GRAB_SECONDS,
+    MAX_DOOR_HOLD,
     MAX_QUICK_REPLIES,
     MAX_TALK_GAIN,
     MODE_AUTO,
+    NO_QUICK_REPLIES,
     PROBE_INTERVAL,
     SERVICE_ANSWER,
     SERVICE_CLEAR_HISTORY,
@@ -80,6 +101,7 @@ from .const import (
     SERVICE_QUICK_REPLY,
     SERVICE_RING_ACTION,
     SERVICE_SPEAK,
+    VIDEO_SIZES,
 )
 from .hub import ComelitVipHub, default_record_path
 from .speaker_id import HttpSpeakerId
@@ -195,6 +217,7 @@ async def async_update_options(hass: HomeAssistant, entry: ComelitVipEntry) -> N
         await hass.config_entries.async_reload(entry.entry_id)
         return
     _apply_options(hub, entry)
+    await hub.async_sync_capture()
 
 
 def quick_replies(entry: ComelitVipEntry) -> list[str]:
@@ -202,7 +225,8 @@ def quick_replies(entry: ComelitVipEntry) -> list[str]:
     raw = entry.options.get(CONF_QUICK_REPLIES)
     if raw is None:
         return list(DEFAULT_QUICK_REPLIES)
-    return [line.strip() for line in str(raw).splitlines() if line.strip()][:MAX_QUICK_REPLIES]
+    lines = raw if isinstance(raw, (list, tuple)) else str(raw).splitlines()
+    return [str(line).strip() for line in lines if str(line).strip() not in ("", NO_QUICK_REPLIES)][:MAX_QUICK_REPLIES]
 
 
 def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
@@ -219,11 +243,23 @@ def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
     hub.reconnect_option = float(reconnect) if reconnect else None
     hub.probe_interval = float(entry.options.get(CONF_PROBE_INTERVAL, PROBE_INTERVAL))
     hub.quick_replies = quick_replies(entry)
+    hub.call_cooldown = float(entry.options.get(CONF_CALL_COOLDOWN, DEFAULT_CALL_COOLDOWN))
+    hub.capture_days = int(entry.options.get(CONF_CAPTURE_DAYS, 0))
+    hub.capture.max_bytes = int(entry.options.get(CONF_CAPTURE_MAX_MB, DEFAULT_MAX_MB)) * 1024**2
+    hub.capture_bundle_hours = int(entry.options.get(CONF_CAPTURE_BUNDLE_HOURS, DEFAULT_BUNDLE_HOURS))
+    hub.capture.with_text = entry.options.get(CONF_LIVE_TRANSCRIPT, False)
     debug.set_levels(entry.options.get(CONF_LOG_LEVEL, debug.DEFAULT_LEVEL), entry.options.get(CONF_LOG_SUBSYSTEMS, ()))
     hub.trace_minutes = int(entry.options.get(CONF_TRACE_MINUTES, DEFAULT_TRACE_MINUTES))
     hub.trace_to_file = entry.options.get(CONF_TRACE_FILE, False)
     hub.transcripts = entry.options.get(CONF_TRANSCRIPTS, False)
     hub.transcript_days = int(entry.options.get(CONF_TRANSCRIPT_DAYS, DEFAULT_TRANSCRIPT_DAYS))
+    live = hub.transcript
+    live.enabled = entry.options.get(CONF_LIVE_TRANSCRIPT, False)
+    live.engine_id = entry.options.get(CONF_TRANSCRIPT_STT) or None
+    live.cloud_ok = entry.options.get(CONF_TRANSCRIPT_CLOUD_OK, False)
+    live.interim = entry.options.get(CONF_TRANSCRIPT_INTERIM, True)
+    live.vad_ms = int(entry.options.get(CONF_TRANSCRIPT_VAD_MS, DEFAULT_TRANSCRIPT_VAD_MS))
+    live.keep_days = hub.transcript_days
     url = (entry.options.get(CONF_SPEAKER_ID_URL) or "").strip()
     try:
         hub.speaker_id = HttpSpeakerId(async_get_clientsession(hub.hass), url) if url else None
@@ -240,6 +276,16 @@ def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
     hub.prearm_ring = hub.preview_on_ring
     hub.preview_clip_seconds = float(entry.options.get(CONF_PREVIEW_CLIP_SECONDS, DEFAULT_PREVIEW_CLIP_SECONDS))
     hub.video_hd = entry.options.get(CONF_VIDEO_HD, False)
+    size = entry.options.get(CONF_VIDEO_SIZE)
+    hub.video_size = tuple(int(part) for part in size.split("x")) if size in VIDEO_SIZES else None
+    hub.video_fps = int(entry.options.get(CONF_VIDEO_FPS, DEFAULT_VIDEO_FPS))
+    rate = str(entry.options.get(CONF_VIDEO_BITRATE, "auto"))
+    hub.video_bitrate = int(rate) if rate.isdigit() else None
+    hold = float(min(entry.options.get(CONF_DOOR_HOLD, 0), MAX_DOOR_HOLD))
+    if hold != hub.door_hold_default:
+        # The option is the default; the number entity sets it from then on.
+        hub.door_hold_default = hub.door_hold_seconds = hold
+    hub.door_hold_interval = float(entry.options.get(CONF_DOOR_HOLD_INTERVAL, DEFAULT_DOOR_HOLD_INTERVAL))
     hub.live_view_sound = entry.options.get(CONF_LIVE_VIEW_SOUND, True)
     hub.live_view = entry.options.get(CONF_LIVE_VIEW, False)
     default_timeout = float(entry.options.get(CONF_LIVE_VIEW_SECONDS, DEFAULT_LIVE_VIEW_SECONDS))

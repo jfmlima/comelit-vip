@@ -29,6 +29,13 @@ if _HAS_HA:
         monkeypatch.setattr(ComelitVipHub, "_ffmpeg_binary", lambda self: "/nonexistent/ffmpeg")
 
     @pytest.fixture(autouse=True)
+    def no_pauses(monkeypatch):
+        """No pause after a call of our own, and no rendering ahead; the tests of those set their own."""
+        monkeypatch.setattr("custom_components.comelit_vip.hub.DEFAULT_CALL_COOLDOWN", 0)
+        monkeypatch.setattr("custom_components.comelit_vip.DEFAULT_CALL_COOLDOWN", 0)
+        monkeypatch.setattr("custom_components.comelit_vip.hub.PREPARE_REPLIES_DELAY", 3600)
+
+    @pytest.fixture(autouse=True)
     def auto_enable_custom_integrations(enable_custom_integrations):
         """Let Home Assistant load the integration from custom_components."""
         return

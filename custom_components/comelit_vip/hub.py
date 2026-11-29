@@ -5,20 +5,22 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import secrets
 from collections import deque
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 
 from . import debug
+from .capture import DEFAULT_BUNDLE_HOURS, FLUSH_SECONDS, Capture, CaptureLogs, default_until
 from .const import (
     AUTH_FAILURES_BEFORE_REAUTH,
     BUS_EVENT,
@@ -29,7 +31,9 @@ from .const import (
     CONF_PANEL_CACHE,
     CONNECTION_MAX_AGE,
     DEFAULT_CALL_BUDGET,
+    DEFAULT_CALL_COOLDOWN,
     DEFAULT_CONVERSATION_SECONDS,
+    DEFAULT_DOOR_HOLD_INTERVAL,
     DEFAULT_LIVE_VIEW_SECONDS,
     DEFAULT_PREVIEW_CLIP_SECONDS,
     DEFAULT_QUICK_REPLIES,
@@ -38,11 +42,13 @@ from .const import (
     DEFAULT_RECORD_SECONDS,
     DEFAULT_TALK_GAIN,
     DEFAULT_TRANSCRIPT_DAYS,
+    DEFAULT_VIDEO_FPS,
     DEFAULT_WEB_PORT,
     DOMAIN,
     EVENT_ANSWERED,
     EVENT_ANSWERED_ELSEWHERE,
     EVENT_CALL_ENDED,
+    EVENT_DOOR_HOLD_ENDED,
     EVENT_DOOR_RELEASED,
     EVENT_FLOOR_CALL,
     EVENT_INTERNAL_CALL,
@@ -61,6 +67,7 @@ from .const import (
     LATE_RING_WINDOW,
     LIVE_VIEW_ARM_WINDOW,
     MANUFACTURER,
+    MAX_DOOR_HOLD,
     MODE_AUTO,
     MODE_BUILDING,
     MODE_KIT,
@@ -81,10 +88,10 @@ from .const import (
     reconnect_delay,
 )
 from .viper import DeviceInfo, PanelConfig, RingEvent, VideoCall, ViperSession, async_discover
-from .viper.ctp import CAUSE_ANSWERED_ELSEWHERE, TAG_ENTRANCE, TAG_FLOOR_CALL
+from .viper.ctp import CAUSE_ANSWERED_ELSEWHERE, CAUSE_BUSY, TAG_ENTRANCE, TAG_FLOOR_CALL
 from .viper.models import Actuator, Door, find_pm_always_on
 from .viper.rtsp import DEFAULT_HOST, EXPOSED_HOST, RelayClosedError, RtspRelay
-from .viper.session import CtpConnection, ViperAuthError, ViperError, ViperPeerClosedError
+from .viper.session import CtpConnection, ViperAuthError, ViperError, ViperPeerClosedError, ViperRefusedError
 from .viper.tasks import end_task
 
 _LOGGER = logging.getLogger(__name__)
@@ -113,7 +120,14 @@ VOICE_FALLBACK = 4.0
 # How long saying something waits for the sound of the call to open.
 VOICE_CALL_WAIT = 6.0
 # The panel offers its media a moment after the ring starts.
-RING_SNAPSHOT_DELAY = 1.0
+RING_SNAPSHOT_DELAY = 0.4  # the panel offers media 0.2 s after the INVITE
+# A 6741W was seen to send on a call for a minute after we released it. A call refused
+# as busy within this time is that, and a frame on the old call puts off the next one.
+PREPARE_REPLIES_DELAY = 20.0  # after the start, when the text-to-speech engines are loaded
+TEARDOWN_WINDOW = 90.0
+LATE_FRAME_COOLDOWN = 5.0
+# How a door release went out, in the words of the sensor and the logbook.
+RELEASE_PATHS = {"ring": "in-ring", "answered_call": "in-call", "idle": "idle", "idle_after_reconnect": "idle"}
 
 
 def default_record_path(hass: HomeAssistant) -> str:
@@ -210,6 +224,14 @@ class ComelitVipHub:
         self._armed_sound = False
         self.live_view_sound = True
         self.video_hd = False
+        self.video_size: tuple[int, int] | None = None  # None: 320x240, or the larger picture with video_hd
+        self.video_fps = DEFAULT_VIDEO_FPS
+        self.video_bitrate: int | None = None  # None: the app's value for the size
+        # Holding a door open: releases repeated for this long after a press. 0 is one release.
+        self.door_hold_default: float | None = None
+        self.door_hold_seconds: float = 0.0
+        self.door_hold_interval: float = DEFAULT_DOOR_HOLD_INTERVAL
+        self._holds: dict[str, dict] = {}
         self.live_sessions = 0
         self.live_seconds = 0.0
         self.live_log: deque[dict] = deque(maxlen=20)
@@ -223,6 +245,9 @@ class ComelitVipHub:
         self._store: Store = Store(hass, 1, f"{DOMAIN}.{entry_id}.history")
         self.last_pictures: dict[str, dict] = {}
         self._gain_once: float | None = None
+        from .transcript import LiveTranscript
+
+        self.transcript = LiveTranscript(self)
         self.last_missed: datetime | None = None
         # Door presses: the ones in flight by target, and how the last ones went.
         self._opening: dict[str, asyncio.Task] = {}
@@ -235,6 +260,20 @@ class ComelitVipHub:
         self.trace_to_file = False
         self._trace_timer: Callable[[], None] | None = None
         self.press_log: deque[dict] = deque(maxlen=20)
+        # After a call of our own the panel needs a while before it takes the next one.
+        self.call_cooldown: float = DEFAULT_CALL_COOLDOWN
+        self.cooldown_ends: datetime | None = None
+        self._cooldown_until = 0.0
+        self._cooldown_timer: Callable[[], None] | None = None
+        self._teardown_until = 0.0  # until then the panel may still be ending our last call
+        # The long debug capture. What is stored of it: the days it was started with, and when it stops.
+        self.capture = Capture(Path(hass.config.path(DOMAIN)) / "capture", [token])
+        self.capture.meta = lambda: {"our": self.session.source, "mode": self.mode}
+        self.capture_days = 0
+        self.capture_bundle_hours = DEFAULT_BUNDLE_HOURS
+        self._capture_run: dict = {"days": 0, "until": None}
+        self._capture_task: asyncio.Task | None = None
+        self._capture_shown: tuple = ()
         # On a ring from an entrance, reply to it at once (without answering),
         # so that a later press only has to answer and release.
         self.prearm_ring = True
@@ -266,6 +305,13 @@ class ComelitVipHub:
         self.talk_gain: float = DEFAULT_TALK_GAIN
         self.talk_gain_default: float | None = None
         self._speak_lock = asyncio.Lock()
+        # Speech latency: when it was asked for, and the last figures. Rendered quick replies, by text and volume.
+        self._speak_asked = 0.0
+        self._speak_ms: int | None = None
+        self._speak_cached = False
+        self._spoken = b""
+        self.speak_latency: dict[str, deque[int]] = {"rendered": deque(maxlen=50), "cached": deque(maxlen=50)}
+        self._reply_cache: dict[tuple, bytes] = {}
         self._ring_started = 0.0
         self.planned_recycles = 0
         self.grabs = 0
@@ -311,6 +357,9 @@ class ComelitVipHub:
             "last_missed": self.last_missed.isoformat() if self.last_missed else None,
             "ring_timing": dict(self.ring_timing),
             "pictures": dict(self.last_pictures),
+            # Only there if the owner turned the live transcript on.
+            "transcripts": list(self.transcript.history),
+            "capture": dict(self._capture_run),
         }
 
     @callback
@@ -327,6 +376,10 @@ class ComelitVipHub:
             self.last_ring = datetime.fromisoformat(data["last_ring"]) if data.get("last_ring") else None
             self.last_missed = datetime.fromisoformat(data["last_missed"]) if data.get("last_missed") else None
         self.last_pictures = {k: v for k, v in (data.get("pictures") or {}).items() if isinstance(v, dict)}
+        self.transcript.history.extend(item for item in data.get("transcripts") or [] if isinstance(item, dict))
+        self.transcript.prune()
+        if isinstance(data.get("capture"), dict):
+            self._capture_run = {"days": data["capture"].get("days", 0), "until": data["capture"].get("until")}
         for target, picture in self.last_pictures.items():
             still = await self.hass.async_add_executor_job(_read_jpeg, Path(picture.get("snapshot") or "/nonexistent"))
             if still:
@@ -341,6 +394,7 @@ class ComelitVipHub:
         self.last_ring = self.last_missed = None
         self.ring_timing = {}
         self.last_pictures = {}
+        self.transcript.history.clear()
         self.snapshots.clear()
         self.snapshots_at.clear()
         await self._store.async_remove()
@@ -415,6 +469,7 @@ class ComelitVipHub:
         Building mode is off the network except around a call.
         """
         await self._load_history()
+        await self.async_sync_capture()
         try:
             await self._connect()
         except ViperAuthError:
@@ -448,6 +503,7 @@ class ComelitVipHub:
                 relay.guard.budget = self.call_budget
                 relay.guard.on_trip = self._on_guard_trip
                 relay.guard_exempt = lambda target: self._ring_for(target) is not None
+                relay.busy_forgiven = self._forgive_busy
                 self.relay = relay
         self._supervisor = asyncio.create_task(self._supervise(), name="comelit_vip.link")
 
@@ -461,6 +517,13 @@ class ComelitVipHub:
             self._trace_timer()
             self._trace_timer = None
         self.trace.stop()
+        if self._cooldown_timer is not None:
+            self._cooldown_timer()
+            self._cooldown_timer = None
+        if self.capture.active:
+            # Stopped, not ended: it goes on after the restart, until its time is up.
+            await self._capture_flush()
+            self._capture_stop()
         if self._live_timer is not None:
             self._live_timer.cancel()
             self._live_timer = None
@@ -488,6 +551,7 @@ class ComelitVipHub:
         self.session.on_ring = self._on_ring
         self.session.on_call_end = self._on_call_end
         self.session.on_disconnect = self._on_disconnect
+        self.session.on_late_frame = self._on_late_frame
         self._last_try = loop.time()
         await self.session.connect(timeout)
         answered = loop.time()
@@ -583,7 +647,12 @@ class ComelitVipHub:
             return
         # Entities made from the stored address books did not know the model.
         registry = dr.async_get(self.hass)
-        device = registry.async_get_device(identifiers={(DOMAIN, self.unique_id)})
+        # Newer Home Assistant has a lookup by one identifier, and deprecates the old call for it.
+        by_identifier = getattr(registry, "async_get_device_by_identifier", None)
+        if by_identifier is not None:
+            device = by_identifier((DOMAIN, self.unique_id))
+        else:
+            device = registry.async_get_device(identifiers={(DOMAIN, self.unique_id)})
         if device is not None and device.model != self.device.model:
             registry.async_update_device(
                 device.id,
@@ -870,6 +939,8 @@ class ComelitVipHub:
         return _remove
 
     def _notify(self, kind: str, data: dict) -> None:
+        if kind == "event" and data:
+            self.capture.note("event", **data)
         for listener in list(self._listeners):
             try:
                 listener(kind, data)
@@ -899,6 +970,7 @@ class ComelitVipHub:
             self._ring_gap = data["seconds_since_last_ring"]
             self._previous_ring_at = now
             self.ring_id = secrets.token_hex(4)
+            self.transcript.begin(self.ring_id, "ring")
             self._ring_actions_used.clear()
             self.visitor = {}
             data["ring_id"] = self.ring_id
@@ -1001,6 +1073,8 @@ class ComelitVipHub:
             "call from %s ended: cause %s, answered here %s, after %s s", event.origin or "?", cause, answered, duration
         )
         self._save_history()
+        if self.transcript.call_id and self.transcript.call_id == call.get("ring_id"):
+            self._spawn(self.transcript.finish(), "comelit_vip.transcript_end")
         data = {"type": EVENT_CALL_ENDED, **base, "answered": answered, "duration": duration}
         self._notify("event", data)
         self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
@@ -1055,6 +1129,9 @@ class ComelitVipHub:
         except Exception as err:
             _MEDIA.info("no preview of the ring at %s: %s", target, err)
             return
+        # The steps of a ring, in ms from the ring, for the diagnostics.
+        self.ring_timing["ring_at"] = event.received_at.isoformat()
+        self.ring_timing["preview_call_ms"] = self._since_ring()
         args = ["-rtsp_transport", "tcp", "-i", url, "-an"]
         args += ["-map", "0:v", "-frames:v", "1", "-q:v", "3", "-update", "1", "-y", str(picture)]
         if clip is not None:
@@ -1071,6 +1148,8 @@ class ComelitVipHub:
             "origin": event.origin,
             "ring_id": self.ring_id,
             "seconds_since_last_ring": self._ring_gap,
+            # For an automation to time itself: now() minus this is the delay up to its action.
+            "ring_at": event.received_at.isoformat(),
         }
         try:
             still = b""
@@ -1103,8 +1182,10 @@ class ComelitVipHub:
                         "snapshot_media_id": self.media_source_id(picture),
                         "first_frame_ms": self.ring_timing.get("first_frame_ms"),
                         "snapshot_ms": self.ring_timing["snapshot_ms"],
+                        "since_ring_ms": self._since_ring(),
                     }
                 )
+                self.ring_timing["picture_event_ms"] = self._since_ring()
                 if not self.record_on_ring:
                     self._captures_owed.pop(event.connection, None)  # the picture owed after the ring is not needed
             _code, _out, stderr = await ffmpeg
@@ -1123,8 +1204,10 @@ class ComelitVipHub:
                         "video": str(clip),
                         "video_url": self.media_url(clip),
                         "clip_ms": self.ring_timing["clip_ms"],
+                        "since_ring_ms": self._since_ring(),
                     }
                 )
+                self.ring_timing["clip_event_ms"] = self._since_ring()
             elif not still:
                 _MEDIA.info("no picture from the ring at %s: %s", target, stderr.decode(errors="replace").strip()[:300])
         finally:
@@ -1235,6 +1318,15 @@ class ComelitVipHub:
             "calls_of_our_own": self.live_report(),
             "bus_guard": self.guard_report(),
             "last_ring_timing": dict(self.ring_timing),
+            "live_transcript": self.transcript.report(),
+            "latency": self.latency_report(),
+            "debug_capture": self.capture.report(),
+            # Traffic nothing here asked for, by kind, without addresses. Frames on calls we had released, too.
+            "unsolicited": {
+                "counts": dict(self.session.unsolicited_counts),
+                "recent": list(self.session.unsolicited),
+                "frames_on_released_calls": self.session.late_frames,
+            },
             "satellite": {
                 "responder_mode": self.responder_mode,
                 "conversation_active": self.conversation_active,
@@ -1247,6 +1339,32 @@ class ComelitVipHub:
             },
         }
 
+    def latency_report(self) -> dict:
+        """Return how long things took, as the median and the 95th percentile of what is remembered. All in ms."""
+        from .transcript import percentile
+
+        def spread(values: Iterable[float | None]) -> dict:
+            known = [value for value in values if value is not None]
+            return {"p50": percentile(known, 0.5), "p95": percentile(known, 0.95), "count": len(known)}
+
+        presses = [item for item in self.press_log if item.get("ok")]
+        own = [item for item in self.live_log if item.get("video_frames")]
+        return {
+            "door_release": {
+                label: spread(item.get("ms") for item in presses if RELEASE_PATHS.get(item.get("path")) == label)
+                for label in ("idle", "in-ring", "in-call")
+            },
+            "live_view_first_video": spread(item.get("first_video_ms") for item in own),
+            "live_view_first_audio": spread(item.get("first_audio_ms") for item in own if item.get("sound")),
+            # From the request to the first frame of speech on its way to the entrance.
+            "speech_rendered": spread(self.speak_latency["rendered"]),
+            "speech_quick_reply_cached": spread(self.speak_latency["cached"]),
+            "quick_replies_rendered_ahead": len(self._reply_cache),
+            # One ring only: the last. In ms from the ring.
+            "last_ring": dict(self.ring_timing),
+            "transcript_end_of_speech_to_text": self.transcript.report().get("end_of_speech_to_text_ms"),
+        }
+
     async def async_debug_bundle(self, diagnostics: dict) -> str:
         """Write the diagnostics, the trace and the recent history into one zip, scrubbed. Returns its path."""
         parts = {
@@ -1257,9 +1375,131 @@ class ComelitVipHub:
         folder = Path(self.record_path) / "debug"
         if not await self.hass.async_add_executor_job(self.hass.config.is_allowed_path, str(folder)):
             raise ViperError(f"{folder} is not in a media folder or in allowlist_external_dirs")
-        path = await self.hass.async_add_executor_job(debug.write_bundle, folder, parts, [self.token])
+        files: list[Path] = []
+        if self.capture_bundle_hours > 0:
+            if self.capture.active:
+                await self._capture_flush()
+            since = self.now() - timedelta(hours=self.capture_bundle_hours)
+            files = await self.hass.async_add_executor_job(self.capture.list_files, since)
+        path = await self.hass.async_add_executor_job(debug.write_bundle, folder, parts, [self.token], files)
         _LINK.info("debug bundle written to %s", path)
         return path
+
+    # ------------------------------------------------------------------ the long debug capture
+    async def async_sync_capture(self) -> None:
+        """Bring the capture in line with the option and with what was running before a restart.
+
+        A changed number of days is a command: more than none starts a
+        capture for that long, none stops it. An unchanged number carries on
+        with what was running, until its time is up.
+        """
+        if self._capture_run.get("days") != self.capture_days:
+            await self.async_set_capture(self.capture_days > 0)
+            return
+        until = None
+        with contextlib.suppress(TypeError, ValueError):
+            until = datetime.fromisoformat(self._capture_run["until"]) if self._capture_run.get("until") else None
+        self.capture.until = until
+        await self._capture_apply()
+
+    async def async_set_capture(self, on: bool) -> None:
+        """Switch the capture on, for the days of the option or one day if that is none, or off."""
+        self.capture.until = default_until(self.capture_days or 1) if on else None
+        self._capture_run = {
+            "days": self.capture_days,
+            "until": self.capture.until.isoformat() if self.capture.until else None,
+        }
+        self._save_history()
+        await self._capture_apply()
+
+    async def _capture_apply(self) -> None:
+        """Start or stop recording, to match ``capture.until``."""
+        capture = self.capture
+        wanted = capture.until is not None and capture.until > self.now()
+        if wanted and not capture.active:
+            await self.hass.async_add_executor_job(capture.measure)
+            capture.active = True
+            self.session.tap = capture.frame
+            # ponytail: the log handler is one for the process; a second intercom would share the first one's capture.
+            debug.capture_logs(CaptureLogs(capture, debug.ROOT, debug.wanted_level))
+            self._capture_task = self._spawn(self._capture_loop(), "comelit_vip.capture")
+            _LINK.info("debug capture on until %s, in %s", capture.until.isoformat(timespec="minutes"), capture.folder)
+        elif not wanted:
+            capture.until = None
+            if capture.active:
+                _LINK.info("debug capture off")
+                await self._capture_flush()
+                task, self._capture_task = self._capture_task, None
+                self._capture_stop()
+                if task is not None and task is not asyncio.current_task():
+                    await end_task(task)
+        self._notify("capture", {})
+
+    def _capture_stop(self) -> None:
+        self.capture.active = False
+        self.session.tap = None
+        debug.capture_logs(None)
+
+    async def _capture_flush(self) -> None:
+        """Write what was collected. Tell the sensor when the size or the state moved."""
+        try:
+            await self.hass.async_add_executor_job(self.capture.write, self.capture.take())
+        except OSError as err:
+            self.capture.paused = f"could not write ({err})"
+        shown = (round(self.capture.size / 1024**2, 1), self.capture.paused)
+        if shown != self._capture_shown:
+            self._capture_shown = shown
+            self._notify("capture", {})
+
+    async def _capture_loop(self) -> None:
+        """Write every few seconds, and stop when the time is up."""
+        while self.capture.until is not None and self.now() < self.capture.until:
+            await asyncio.sleep(FLUSH_SECONDS)
+            await self._capture_flush()
+        if self.capture.active:
+            _LINK.info("debug capture: its time is up")
+            self._capture_run["until"] = None
+            self._save_history()
+            await self._capture_apply()
+
+    # ------------------------------------------------------------------ the pause after a call of our own
+    def _words(self, german: str, english: str) -> str:
+        """Pick the wording for a message a person reads in the frontend."""
+        return german if str(self.hass.config.language).startswith("de") else english
+
+    @callback
+    def _start_cooldown(self, seconds: float | None = None) -> None:
+        """Refuse calls of our own for a while; never shortens a pause that is running."""
+        seconds = self.call_cooldown if seconds is None else seconds
+        loop = asyncio.get_running_loop()
+        if seconds <= 0 or loop.time() + seconds <= self._cooldown_until:
+            return
+        self._cooldown_until = loop.time() + seconds
+        self.cooldown_ends = self.now() + timedelta(seconds=seconds)
+        if self._cooldown_timer is not None:
+            self._cooldown_timer()
+        self._cooldown_timer = async_call_later(self.hass, seconds + 0.2, self._cooldown_over)
+        self._notify("live", {})
+
+    @callback
+    def _cooldown_over(self, _now: datetime) -> None:
+        self._cooldown_timer = None
+        self.cooldown_ends = None
+        self._notify("live", {})
+
+    @callback
+    def _on_late_frame(self) -> None:
+        """Wait a little longer: the panel is still ending our last call."""
+        if asyncio.get_running_loop().time() < self._teardown_until:
+            self._start_cooldown(LATE_FRAME_COOLDOWN)
+
+    def _forgive_busy(self, err: Exception) -> bool:
+        """Return whether a refused call is the panel still ending our last one, which is no fault of the bus."""
+        if getattr(err, "cause", None) != CAUSE_BUSY or asyncio.get_running_loop().time() >= self._teardown_until:
+            return False
+        debug.logger("bus_guard").info("the panel is still busy with our last call; not counted, waiting again")
+        self._start_cooldown()
+        return True
 
     def guard_report(self) -> dict:
         """Return what the bus guard has seen, for the diagnostics and its sensor."""
@@ -1360,7 +1600,15 @@ class ComelitVipHub:
         with contextlib.suppress(ViperError, OSError):
             await self.session.handshake(ring)
 
-    async def async_open(self, target: Door | Actuator, *, by_user: bool = True) -> None:
+    async def async_open(
+        self,
+        target: Door | Actuator,
+        *,
+        by_user: bool = True,
+        who: str | None = None,
+        entity_id: str | None = None,
+        context: Context | None = None,
+    ) -> None:
         """Fire a door release or an actuator, reconnecting first if the link is down.
 
         The command is sent now or not at all: a failure raises, and nothing
@@ -1382,13 +1630,19 @@ class ComelitVipHub:
                 "refused: the responder is talking with the visitor. Only a person pressing the button in "
                 "Home Assistant can open a door during that"
             )
+        hold = self._holds.get(target.key)
+        if hold is not None:
+            # Held open already: a press makes the time start again. No second row of releases.
+            hold["until"] = asyncio.get_running_loop().time() + self.door_hold_seconds
+            hold["presses"] += 1
+            return
         running = self._opening.get(target.key)
         if running is not None and not running.done():
             if self.press_log:
                 self.press_log[-1]["joined"] += 1
             await asyncio.shield(running)
             return
-        task = self._spawn(self._open_timed(target), "comelit_vip.open")
+        task = self._spawn(self._open_timed(target, by_user, who, entity_id, context), "comelit_vip.open")
         self._opening[target.key] = task
         try:
             # Shielded: the command of a press that is given up on still finishes cleanly.
@@ -1397,8 +1651,14 @@ class ComelitVipHub:
             if task.done() and self._opening.get(target.key) is task:
                 del self._opening[target.key]
 
-    async def _open_timed(self, target: Door | Actuator) -> None:
-        """Run one press, time it, log it and report it on the bus."""
+    async def _open_timed(
+        self, target: Door | Actuator, by_user: bool, who: str | None, entity_id: str | None, context: Context | None
+    ) -> None:
+        """Run one press, time it, keep it, and report it: on the bus, in the log and in the logbook.
+
+        The panel does not say whether the door opened. What is kept is that
+        the release was sent and accepted, by whom, how, and how long it took.
+        """
         loop = asyncio.get_running_loop()
         started = loop.time()
         record = {
@@ -1406,6 +1666,9 @@ class ComelitVipHub:
             "target": target.name,
             "path": "",
             "ok": False,
+            "result": "failed",
+            "by": "user" if by_user else "automation",
+            "by_name": who,
             "ms": None,
             "error": None,
             "joined": 0,
@@ -1415,8 +1678,11 @@ class ComelitVipHub:
         try:
             record["path"] = await self._open_once(target, steps, started)
             record["ok"] = True
+            record["result"] = "ok"
         except ViperError as err:
             record["error"] = str(err)
+            if isinstance(err, ViperRefusedError):
+                record["result"] = "refused"
             raise
         finally:
             record["ms"] = round((loop.time() - started) * 1000)
@@ -1425,6 +1691,22 @@ class ComelitVipHub:
             data = {"type": EVENT_DOOR_RELEASED, **{k: v for k, v in record.items() if k != "at"}, "timestamp": record["at"]}
             self._notify("event", data)
             self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
+            refusal = self._hold_refusal(target) if record["ok"] else "the release failed"
+            if refusal is None:
+                # The logbook entry comes when the hold is over, with its figures.
+                hold = {
+                    "until": loop.time() + self.door_hold_seconds,
+                    "presses": 1,
+                    "stop": asyncio.Event(),
+                    "started": started,
+                }
+                self._holds[target.key] = hold
+                self._spawn(self._hold_door(target, hold, record, entity_id, context), "comelit_vip.door_hold")
+                self._notify("hold", {})
+            else:
+                if record["ok"] and self.door_hold_seconds > 0 and isinstance(target, Door):
+                    record["hold_ended"] = refusal
+                self._log_release(target, record, entity_id, context)
             _DOOR.info(
                 "%s: %s after %d ms, path %s, steps %s",
                 target.name,
@@ -1433,6 +1715,133 @@ class ComelitVipHub:
                 record["path"] or "none",
                 steps,
             )
+
+    def _log_release(self, target: Door | Actuator, record: dict, entity_id: str | None, context: Context | None) -> None:
+        """Write one press into the logbook."""
+        entry = {"name": target.name, "message": self._release_words(record), "domain": DOMAIN}
+        if entity_id:
+            entry["entity_id"] = entity_id
+        self.hass.bus.async_fire("logbook_entry", entry, context=context)
+
+    def _hold_refusal(self, target: Door | Actuator) -> str | None:
+        """Return why this press is one release and no more, or None if the door is to be held open."""
+        if self.door_hold_seconds <= 0 or not isinstance(target, Door):
+            return "no hold asked for"
+        if self.relay is not None and self.relay.guard.tripped(asyncio.get_running_loop().time()):
+            return "bus guard tripped: one release only"
+        return None
+
+    @property
+    def holding(self) -> bool:
+        """Return whether a door is being held open now."""
+        return bool(self._holds)
+
+    def stop_holds(self) -> None:
+        """Stop holding any door open. What the lock does with the last release cannot be taken back."""
+        for hold in self._holds.values():
+            hold["stop"].set()
+
+    async def _hold_door(self, door: Door, hold: dict, record: dict, entity_id: str | None, context: Context | None) -> None:
+        """Repeat the release until the hold is over.
+
+        Pulses, never a held relay: each release drives the strike for the
+        time set at the entrance panel, and the next one follows after
+        ``door_hold_interval``. Each pulse takes the cheapest path that is
+        valid then. A ring is never answered for a pulse, a link that is
+        down is not raised for one, and a refusal ends the hold: the bus is
+        somebody else's then.
+        """
+        loop = asyncio.get_running_loop()
+        pulses, skipped, reason = 1, 0, "time"
+        try:
+            while True:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(hold["stop"].wait(), self.door_hold_interval)
+                    reason = "stopped"
+                    break
+                # Never past the longest hold, however often it was pressed.
+                until = min(hold["until"], loop.time() + MAX_DOOR_HOLD)
+                if loop.time() >= until - 0.05:
+                    break
+                if self.relay is not None and self.relay.guard.tripped(loop.time()):
+                    reason = "bus guard tripped"
+                    break
+                ring = self._ring()
+                try:
+                    if ring is not None:
+                        usable = ring.answered and not ring.hung_up and ring.event is not None
+                        if not (usable and self._is_entrance_call(ring.event)):
+                            skipped += 1  # a ring is up; it is not answered for this
+                            continue
+                        await self.session.open_door_in_call(ring, door.address, door.output_index or 1)
+                    elif not (self.session.connected and self.session.registered):
+                        reason = "the link went down"
+                        break
+                    else:
+                        await self.session.open_door(door.address, door.output_index)
+                except ViperRefusedError as err:
+                    reason = f"refused, cause {err.cause}"
+                    break
+                except (ViperError, ValueError) as err:
+                    reason = str(err)
+                    break
+                pulses += 1
+        finally:
+            self._holds.pop(door.key, None)
+            record.update(
+                hold_s=round(loop.time() - hold["started"], 1),
+                pulses=pulses,
+                pulses_skipped=skipped,
+                presses=hold["presses"],
+                hold_ended=reason,
+            )
+            self._save_history()
+            data = {
+                "type": EVENT_DOOR_HOLD_ENDED,
+                "target": door.name,
+                **{k: record[k] for k in ("hold_s", "pulses", "hold_ended")},
+            }
+            self._notify("event", data)
+            self._notify("hold", {})
+            self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
+            self._log_release(door, record, entity_id, context)
+            _DOOR.info("%s: held open %.1f s with %d release(s), ended by: %s", door.name, record["hold_s"], pulses, reason)
+
+    def _release_words(self, record: dict) -> str:
+        """Put one release in words for the logbook, which puts the door's name in front."""
+        who = record["by_name"] or (
+            self._words("einem Benutzer", "a user")
+            if record["by"] == "user"
+            else self._words("einer Automation", "an automation")
+        )
+        if record["ok"]:
+            how = f"({RELEASE_PATHS.get(record['path'], record['path'])}, {record['ms']} ms)"
+            if record.get("pulses"):
+                how += self._words(
+                    f", {record['hold_s']:.0f} s offen gehalten mit {record['pulses']} Impulsen ({record['hold_ended']})",
+                    f", held open {record['hold_s']:.0f} s with {record['pulses']} releases ({record['hold_ended']})",
+                )
+            return self._words(f"geöffnet von {who} {how}", f"opened by {who} {how}")
+        return self._words(
+            f"nicht geöffnet, ausgelöst von {who} ({record['result']}): {record['error']}",
+            f"not opened, asked for by {who} ({record['result']}): {record['error']}",
+        )
+
+    def door_releases(self) -> list[dict]:
+        """Return the last releases, oldest first, in the words of the sensor."""
+        return [
+            {
+                "at": item.get("at"),
+                "door": item.get("target"),
+                "result": item.get("result") or ("ok" if item.get("ok") else "failed"),
+                "path": RELEASE_PATHS.get(item.get("path") or "", item.get("path") or None),
+                "by": item.get("by_name") or item.get("by"),
+                "latency_ms": item.get("ms"),
+                "hold_s": item.get("hold_s"),
+                "pulses": item.get("pulses"),
+            }
+            for item in self.press_log
+        ]
 
     async def _open_once(self, target: Door | Actuator, steps: dict[str, int], started: float) -> str:
         """Send one command by the path that fits the moment. Returns the name of that path."""
@@ -1600,13 +2009,47 @@ class ComelitVipHub:
             raise ViperError("the video relay is not running")
         return ring
 
-    async def async_say(self, alaw: bytes, *, by: str = "an announcement", text: str | None = None) -> dict:
-        """Say A-law sound at the entrance, inside the call that is up. Answers a ring first if the option allows it."""
+    async def _play(self, call: VideoCall, sound: bytes | AsyncIterator[bytes], over: asyncio.Event) -> tuple[float, float]:
+        """Queue the sound on the call, as it comes, and wait until it is said. Returns seconds said and seconds given."""
+        given = bytearray()
+        if isinstance(sound, (bytes, bytearray)):
+            call.say(sound)
+            given += sound
+        else:
+            async for chunk in sound:
+                if over.is_set():
+                    break
+                call.say(chunk)
+                given += chunk
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(over.wait(), call.speech_left + 0.3)
+        self._spoken = bytes(given)
+        if call.speech_started_at is not None and self._speak_asked:
+            self._speak_ms = round((call.speech_started_at - self._speak_asked) * 1000)
+        seconds = len(given) / 8000
+        return seconds - call.speech_left, seconds
+
+    async def async_say(
+        self, alaw: bytes | AsyncIterator[bytes], *, by: str = "an announcement", text: str | None = None
+    ) -> dict:
+        """Say A-law sound at the entrance, inside the call that is up. Answers a ring first if the option allows it.
+
+        The sound may come in pieces, as a text-to-speech engine makes it:
+        each piece is said as it arrives.
+        """
+        if not self._speak_asked:
+            self._speak_asked = asyncio.get_running_loop().time()
+        self._speak_ms = None
+        try:
+            return await self._say(alaw, by, text)
+        finally:
+            self._speak_asked = 0.0
+
+    async def _say(self, alaw: bytes | AsyncIterator[bytes], by: str, text: str | None) -> dict:
         await self._ensure_link()
         ring = self.speakable_ring()
-        seconds = len(alaw) / 8000
         if ring is None:
-            return await self._say_live(alaw, seconds, by, text)
+            return await self._say_live(alaw, by, text)
         target = ring.event.origin if self.config.is_entrance(ring.event.origin) else self.config.entrance
         async with self._speak_lock:
             if ring.ended.is_set():
@@ -1621,16 +2064,13 @@ class ComelitVipHub:
                 except Exception as err:
                     raise ViperError(f"could not join the call: {err}") from err
                 call = await self._voice_call(ring)
-                call.say(alaw)
-                _SATELLITE.info("saying %.1f s at %s, started by %s", seconds, target, by)
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(ring.ended.wait(), seconds + 0.3)
-                said = seconds - call.speech_left
+                said, seconds = await self._play(call, alaw, ring.ended)
+                _SATELLITE.info("said %.1f s of %.1f s at %s, started by %s", said, seconds, target, by)
             finally:
                 self.relay.holds -= 1
         return self._said(said, seconds, answered_for_this, text, "ring")
 
-    async def _say_live(self, alaw: bytes, seconds: float, by: str, text: str | None) -> dict:
+    async def _say_live(self, alaw: bytes | AsyncIterator[bytes], by: str, text: str | None) -> dict:
         """Say something on the call of the live view, opening its sound first if it has none."""
         call = self.last_call
         async with self._speak_lock:
@@ -1642,11 +2082,8 @@ class ComelitVipHub:
                     await call.open_voice()
             if not call.voice:
                 raise ViperError("the sound of the live view did not open; nothing was said")
-            call.say(alaw)
-            _SATELLITE.info("saying %.1f s at %s in the live view, started by %s", seconds, call.target, by)
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(call.done.wait(), seconds + 0.3)
-            said = seconds - call.speech_left
+            said, seconds = await self._play(call, alaw, call.done)
+            _SATELLITE.info("said %.1f s of %.1f s at %s in the live view, started by %s", said, seconds, call.target, by)
         return self._said(said, seconds, False, text, "live_view")
 
     def _said(self, said: float, seconds: float, answered: bool, text: str | None, during: str) -> dict:
@@ -1656,8 +2093,16 @@ class ComelitVipHub:
             "answered": answered,
             "during": during,
             "text": text,
+            # From the request to the first frame of it on its way to the entrance.
+            "latency_ms": self._speak_ms,
+            "cached": self._speak_cached,
         }
+        if self._speak_ms is not None:
+            self.speak_latency["cached" if self._speak_cached else "rendered"].append(self._speak_ms)
+        if text and text in self.quick_replies and not self._speak_cached and result["complete"]:
+            self._reply_cache[self._reply_key(text)] = self._spoken
         self.last_said = result
+        self.transcript.add("wir", text)
         self._fire({"type": EVENT_SPOKEN, **result})
         return result
 
@@ -1679,6 +2124,7 @@ class ComelitVipHub:
         self.speakable_ring()  # fail before anything is rendered
         if self.satellite is None:
             raise ViperError("the intercom's Assist satellite is not set up")
+        self._speak_asked = asyncio.get_running_loop().time()
         self._gain_once = volume  # for this one utterance
         try:
             await self.satellite.async_internal_announce(message=text or None, media_id=media or None, preannounce=False)
@@ -1733,7 +2179,10 @@ class ComelitVipHub:
         self._fire(event)
 
     async def async_delete_transcripts(self) -> int:
-        """Delete every stored transcript. Returns how many files went."""
+        """Delete every stored transcript, the live ones too. Returns how many files went."""
+        self.transcript.history.clear()
+        self._save_history()
+        self._notify("transcript", {})
         folder = Path(self.record_path) / TRANSCRIPT_DIRNAME
         return await self.hass.async_add_executor_job(_delete_tree, folder)
 
@@ -1833,6 +2282,7 @@ class ComelitVipHub:
         return None
 
     def _on_call_audio(self, alaw: bytes) -> None:
+        self.transcript.feed(alaw)
         if self.audio_sink is not None:
             self.audio_sink(alaw)
 
@@ -1862,7 +2312,39 @@ class ComelitVipHub:
             text = next((item for item in self.quick_replies if item.casefold() == str(reply).strip().casefold()), "")
             if not text:
                 raise ViperError(f"{reply!r} is not one of the quick replies")
-        return await self.async_speak(text, by=by)
+        sound = self._reply_cache.get(self._reply_key(text))
+        if sound is None:
+            return await self.async_speak(text, by=by)
+        # A fixed text, rendered before: nothing to wait for.
+        self._speak_cached = True
+        try:
+            return await self.async_say(sound, by=by, text=text)
+        finally:
+            self._speak_cached = False
+
+    def _reply_key(self, text: str) -> tuple:
+        """Return what a rendered quick reply depends on: the text, the volume, and the pipeline that gives the voice."""
+        select = self.satellite.pipeline_entity_id if self.satellite is not None else None
+        state = self.hass.states.get(select) if select else None
+        return (text, round(self.talk_gain), state.state if state else None)
+
+    async def async_prepare_replies(self, delay: float = PREPARE_REPLIES_DELAY) -> None:
+        """Render the quick replies ahead, so that the first press of each is as fast as the later ones.
+
+        Best effort: a pipeline without text-to-speech, or one that is not
+        loaded yet, leaves them to be rendered at their first use.
+        """
+        await asyncio.sleep(delay)
+        for text in list(self.quick_replies):
+            key = self._reply_key(text)
+            if key in self._reply_cache or self.satellite is None:
+                continue
+            try:
+                self._reply_cache[key] = await self.satellite.async_render(text)
+            except Exception as err:
+                _SATELLITE.debug("quick replies not rendered ahead: %s", err)
+                return
+        _SATELLITE.debug("%d quick replies rendered ahead", len(self._reply_cache))
 
     async def async_hang_up(self) -> None:
         """Hang up the call Home Assistant answered, or a call of its own."""
@@ -1888,6 +2370,14 @@ class ComelitVipHub:
             raise ViperError("a monitor in Building mode cannot call the entrance by itself; that needs Kit mode")
         if self.session.calls_active:
             raise ViperError("a call is in progress; the entrance is not called while it lasts")
+        left = math.ceil(self._cooldown_until - asyncio.get_running_loop().time())
+        if left > 0:
+            raise ViperError(
+                self._words(
+                    f"Anlage noch belegt, wieder möglich in {left} s",
+                    f"the entrance is still busy with the last call; possible again in {left} s",
+                )
+            )
         refusal = self.relay.guard.refusal(asyncio.get_running_loop().time()) if self.relay is not None else None
         if refusal is not None:
             raise ViperError(refusal)
@@ -1947,6 +2437,10 @@ class ComelitVipHub:
             self._live["reason"] = "switched off"
             await self.relay.end_session()
 
+    def _video_request(self) -> dict:
+        """Return what the options ask the panel for: picture size, frame rate, rate."""
+        return {"hd": self.video_hd, "size": self.video_size, "fps": self.video_fps, "bitrate": self.video_bitrate}
+
     async def _start_call(self, target: str) -> VideoCall:
         """Give the relay a call towards one entrance.
 
@@ -1958,7 +2452,7 @@ class ComelitVipHub:
         async with self._ring_lock:
             ring = self._ring_for(target)
             if ring is not None:
-                call = VideoCall(self.session, target, logger=_MEDIA, inbound=ring, hd=self.video_hd)
+                call = VideoCall(self.session, target, logger=_MEDIA, inbound=ring, **self._video_request())
                 call.on_audio = self._on_call_audio
                 self.last_call = call
                 call.on_close = lambda: self._ring_view_closed(ring)
@@ -1969,7 +2463,7 @@ class ComelitVipHub:
         by, self._armed_until = self._armed_by, 0.0
         if self.session.calls_active:
             raise RelayClosedError("a call is in progress")
-        call = VideoCall(self.session, target, logger=_MEDIA, sound=self._armed_sound, hd=self.video_hd)
+        call = VideoCall(self.session, target, logger=_MEDIA, sound=self._armed_sound, **self._video_request())
         call.on_audio = self._on_call_audio
         self.last_call = call
         call.on_close = self._live_ended
@@ -1985,6 +2479,8 @@ class ComelitVipHub:
             "reason": "",
         }
         self._notify("live", {})
+        if self._armed_sound:
+            self.transcript.begin(f"live-{now:%Y%m%d-%H%M%S}", "live_view")
         _MEDIA.info("calling the entrance %s, started by %s, for at most %.0f s", target, by, limit)
         try:
             await call.open()
@@ -2015,9 +2511,14 @@ class ComelitVipHub:
             self.relay.holds -= 1
         if live is None:
             return
-        self._notify("live", {})
-        seconds = round(asyncio.get_running_loop().time() - live["started"], 1)
         call = self.last_call
+        if call is not None and call.opened:
+            self._teardown_until = asyncio.get_running_loop().time() + TEARDOWN_WINDOW
+        self._start_cooldown()
+        self._notify("live", {})
+        if self.transcript.call_type == "live_view":
+            self._spawn(self.transcript.finish(), "comelit_vip.transcript_end")
+        seconds = round(asyncio.get_running_loop().time() - live["started"], 1)
         reason = live["reason"] or (call.end_reason if call is not None else "") or "the viewer left"
         self.live_sessions += 1
         self.live_seconds += seconds
@@ -2035,9 +2536,15 @@ class ComelitVipHub:
                 "first_audio_ms": round((call.first_audio_at - live["started"]) * 1000)
                 if call is not None and call.first_audio_at is not None
                 else None,
+                "first_video_ms": round((call.first_video_at - live["started"]) * 1000)
+                if call is not None and call.first_video_at is not None
+                else None,
+                # How often the sound was asked for again before it came.
+                "audio_nudges": call.audio_nudges if call is not None else 0,
                 "talk_back_frames_sent": call.talk_sent if call is not None else 0,
             }
         )
+        self.capture.note("call", **self.live_log[-1])
         _MEDIA.info("the call to %s started by %s ended after %.1f s: %s", live["target"], live["by"], seconds, reason)
 
     def live_report(self) -> dict:

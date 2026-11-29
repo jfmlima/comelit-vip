@@ -463,3 +463,33 @@ async def test_satellite_has_a_pipeline_select(hass, entry):
 
 async def _no_discovery(host: str, **kwargs) -> None:
     return None
+
+
+async def test_a_quick_reply_said_once_is_not_rendered_again(hass, entry, panel):
+    """A fixed text: the second time it goes out from memory, with nothing to wait for."""
+    hub = entry.runtime_data
+    await _ringing(hub, panel)
+
+    first = await hub.async_quick_reply(1)
+    second = await hub.async_quick_reply(1)
+
+    assert [item[0] for item in entry.rendered] == [DEFAULT_QUICK_REPLIES[0]], "rendered once"
+    assert (first["cached"], second["cached"]) == (False, True)
+    assert second["complete"] and _spoken(panel) == SPEECH + SPEECH
+    assert second["latency_ms"] is not None and second["latency_ms"] < 300
+    latency = hub.latency_report()
+    assert latency["speech_quick_reply_cached"]["count"] == 1 and latency["speech_rendered"]["count"] == 1
+    # Another volume is another sound.
+    hub.talk_gain = 50
+    assert (await hub.async_quick_reply(1))["cached"] is False
+
+
+async def test_quick_replies_are_rendered_ahead(hass, entry, panel):
+    hub = entry.runtime_data
+
+    await hub.async_prepare_replies(delay=0)
+
+    assert len(hub._reply_cache) == len(DEFAULT_QUICK_REPLIES)
+    await _ringing(hub, panel)
+    assert (await hub.async_quick_reply(2))["cached"] is True
+    assert len(entry.rendered) == len(DEFAULT_QUICK_REPLIES), "nothing rendered at the press"

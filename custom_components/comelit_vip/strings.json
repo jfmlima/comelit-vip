@@ -73,7 +73,20 @@
           "trace_minutes": "Protocol trace switches itself off after",
           "trace_file": "Protocol trace also to a file",
           "live_view_sound": "Sound in the live view",
-          "video_hd": "Ask for the larger picture (experimental)"
+          "live_transcript": "Live transcript of what the visitor says",
+          "transcript_stt": "Speech-to-text engine for the live transcript",
+          "transcript_cloud_ok": "Allow a speech-to-text engine that is not local",
+          "transcript_vad_ms": "Pause that ends an utterance",
+          "transcript_interim": "Show interim text while somebody is still speaking",
+          "door_hold_seconds": "Hold the door open",
+          "door_hold_interval": "Time between the releases of a hold",
+          "call_cooldown": "Pause after a call of our own",
+          "capture_days": "Debug capture (days)",
+          "capture_max_mb": "Debug capture: largest size on disk",
+          "capture_bundle_hours": "Debug bundle: hours of capture to include",
+          "video_size": "Picture size to ask for",
+          "video_fps": "Frame rate to ask for",
+          "video_bitrate": "Rate field of the video request"
         },
         "data_description": {
           "expose_stream": "Off, only Home Assistant can open the stream. On, any device on the network can, and each open stream holds a call on the panel, during which the wall monitor cannot be used.",
@@ -86,7 +99,7 @@
           "probe_interval": "While the connection is down and the monitor is not known to be in Kit mode, Home Assistant tries the monitor's port this often. A try is a plain TCP connect. The token is only sent once the port answers. Nothing of it reaches the bus.",
           "preview_on_ring": "On a ring from an entrance, Home Assistant joins the ring's call without answering and keeps the first picture as the camera's still and as a file. The wall monitor and the phones keep ringing. The ring holds the bus anyway.",
           "preview_clip_seconds": "A short clip of the visitor, saved next to the picture as an MP4 that phone notifications can play.",
-          "quick_replies": "Each line becomes a button and can be said at the entrance during a ring. At most eight.",
+          "quick_replies": "Each line becomes a button and can be said at the entrance during a ring. At most eight. A single - means none; an emptied field keeps what was stored.",
           "speak_auto_answer": "On: a quick reply or the speak action during an unanswered ring answers it first, then speaks. The other stations stop ringing. Off: they are refused until the ring was answered.",
           "talk_gain": "100 leaves the sound as it is. It does not change the microphone of a live conversation.",
           "conversation_seconds": "A conversation between the Assist satellite and a visitor ends after this time.",
@@ -97,12 +110,25 @@
           "trace_minutes": "Minutes.",
           "trace_file": "Under comelit_vip in the configuration folder, at most three files of 10 MB.",
           "live_view_sound": "On: the switch Live view opens the sound with the call. You hear the entrance, and the microphone of the card, quick replies and announcements are heard there. Off: the switch gives a picture only. A snapshot or a grabbed video is always silent.",
-          "video_hd": "Asks the panel for 800x480 at a higher bit rate instead of 320x240. What it sends then is up to the panel; a 6741W is reported to send 640x240 fields, which look squashed. Look at the video numbers in the diagnostics after a call."
+          "live_transcript": "Off: nothing a visitor says is turned into text. On: whenever a call has its sound open, the entrance's sound goes to the speech-to-text engine and the text is shown and kept with the history for the days set below. This processes the speech of people at a shared entrance; you are responsible for telling them.",
+          "transcript_stt": "Empty: the engine of the entrance's Assist pipeline. A local engine is recommended.",
+          "transcript_cloud_ok": "Only with this ticked is an engine used that is not known to be local.",
+          "transcript_vad_ms": "Shorter shows text sooner and cuts sentences at short pauses.",
+          "transcript_interim": "Home Assistant's speech-to-text gives one result per utterance. With this on, an utterance that goes on is transcribed again every second and a half, which costs the engine extra work.",
+          "door_hold_seconds": "After a press the release is repeated in pulses for this long. 0 is one release. At most 30 s.",
+          "door_hold_interval": "Set it to the lock-release time of the entrance panel. 3 s if that is not known.",
+          "call_cooldown": "The panel needs a while to end a call. Until then the next live view is refused instead of being placed.",
+          "capture_days": "0 is off. Records every protocol frame and every event to disk for this many days, without sound, video or the token.",
+          "capture_max_mb": "The oldest hours are deleted first. It pauses when less than 5 GB of the disk are free.",
+          "capture_bundle_hours": "0 leaves the capture out of the bundle.",
+          "video_size": "The panel rounds it to a size it has. A 6741W gives 320x240, and 640x240 for 800x480. What came is in the diagnostics.",
+          "video_bitrate": "auto is the app's value: 0 for 320x240, 1000 for a larger picture."
         }
       }
     },
     "error": {
-      "not_local": "The speaker identification service has to be on the local network."
+      "not_local": "The speaker identification service has to be on the local network.",
+      "stt_not_local": "This speech-to-text engine is not known to run locally. Visitors' speech would leave the house. Pick a local engine, or tick the box that allows this one."
     }
   },
   "entity": {
@@ -170,6 +196,9 @@
       },
       "debug_bundle": {
         "name": "Capture debug bundle"
+      },
+      "door_hold_stop": {
+        "name": "Stop holding the door"
       }
     },
     "binary_sensor": {
@@ -204,6 +233,21 @@
       },
       "live_until": {
         "name": "Live view ends"
+      },
+      "live_transcript": {
+        "name": "Live transcript"
+      },
+      "last_transcript": {
+        "name": "Last transcript"
+      },
+      "cooldown_ends": {
+        "name": "Live view possible again"
+      },
+      "last_door_release": {
+        "name": "Last door release"
+      },
+      "debug_capture": {
+        "name": "Debug capture size"
       }
     },
     "assist_satellite": {
@@ -220,6 +264,9 @@
       },
       "live_view": {
         "name": "Live view"
+      },
+      "debug_capture": {
+        "name": "Debug capture"
       }
     },
     "select": {
@@ -238,6 +285,9 @@
       },
       "tts_volume": {
         "name": "Speaking volume"
+      },
+      "door_hold": {
+        "name": "Hold the door open"
       }
     }
   },

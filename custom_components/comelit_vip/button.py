@@ -35,6 +35,8 @@ async def async_setup_entry(
         ComelitVipHangUpButton(hub),
     ]
     entities += [ComelitVipOpenButton(hub, door) for door in config.doors]
+    if config.doors:
+        entities.append(ComelitVipStopHoldButton(hub))
     entities += [ComelitVipOpenButton(hub, actuator) for actuator in config.actuators]
     if hub.relay is not None:
         only = len(config.entrances) == 1
@@ -86,7 +88,15 @@ class ComelitVipOpenButton(ComelitVipEntity, ButtonEntity):
         notification_id = f"{self.unique_id}_not_opened"
         try:
             # A press by a person in Home Assistant carries that person; one by an automation or an agent does not.
-            await self.hub.async_open(self._target, by_user=bool(self._context and self._context.user_id))
+            user_id = self._context.user_id if self._context else None
+            user = await self.hass.auth.async_get_user(user_id) if user_id else None
+            await self.hub.async_open(
+                self._target,
+                by_user=bool(user_id),
+                who=user.name if user else None,
+                entity_id=self.entity_id,
+                context=self._context,
+            )
         except ViperError as err:
             message = f"could not open {self._target.name}: {err}"
             persistent_notification.async_create(
@@ -99,6 +109,34 @@ class ComelitVipOpenButton(ComelitVipEntity, ButtonEntity):
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="panel_asleep") from err
             raise HomeAssistantError(message) from err
         persistent_notification.async_dismiss(self.hass, notification_id)
+
+
+class ComelitVipStopHoldButton(ComelitVipEntity, ButtonEntity):
+    """Stops holding a door open: no further release is sent. The lock finishes the release it has."""
+
+    _attr_translation_key = "door_hold_stop"
+
+    def __init__(self, hub: ComelitVipHub) -> None:
+        """Initialize the entity."""
+        super().__init__(hub, "door_hold_stop")
+
+    @property
+    def available(self) -> bool:
+        """Return True: stopping must always work."""
+        return True
+
+    @property
+    def extra_state_attributes(self) -> dict[str, bool]:
+        """Return whether a door is being held open now."""
+        return {"holding": self.hub.holding}
+
+    async def async_press(self) -> None:
+        """Stop the hold."""
+        self.hub.stop_holds()
+
+    def _handle_hub_event(self, kind: str, data: dict) -> None:
+        if kind == "hold":
+            self.async_write_ha_state()
 
 
 class ComelitVipReconnectButton(ComelitVipEntity, ButtonEntity):

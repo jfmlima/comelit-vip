@@ -67,6 +67,11 @@ def encode_close_channel(handle: int) -> bytes:
     return CLOSE_MAGIC + struct.pack("<I", 2) + struct.pack("<H", handle)
 
 
+def encode_close_ack(handle: int) -> bytes:
+    """Acknowledge a channel the panel closed, in the shape of the panel's own acknowledgement."""
+    return CLOSEACK_MAGIC + struct.pack("<I", 2) + struct.pack("<H", handle)
+
+
 def encode_open_ack(handle: int) -> bytes:
     """Acknowledge a channel the panel opened."""
     return OPENACK_MAGIC + struct.pack("<I", 4) + struct.pack("<H", handle) + b"\x00\x00"

@@ -147,6 +147,11 @@ async def test_ring_gives_a_picture_then_a_clip_without_answering(hass, entry, p
     assert hub.relay.guard.calls == 0
     report = await async_get_config_entry_diagnostics(hass, entry)
     assert {"snapshot_ms", "first_frame_ms", "clip_ms"} <= set(report["last_ring_timing"])
+    # Every step of a ring, and what lets an automation time itself.
+    steps = report["history"]["latency"]["last_ring"]
+    assert {"ring_at", "preview_call_ms", "picture_event_ms", "clip_event_ms"} <= set(steps)
+    assert steps["preview_call_ms"] <= steps["snapshot_ms"] <= steps["picture_event_ms"] <= steps["clip_event_ms"]
+    assert picture["ring_at"] == steps["ring_at"] and picture["since_ring_ms"] >= picture["snapshot_ms"]
 
 
 async def test_camera_still_is_the_visitor(hass, entry, panel):

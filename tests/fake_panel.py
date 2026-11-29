@@ -85,6 +85,10 @@ class FakePanel:
         self.early_video = 0
         self.panel_handle = 0x8411
         self.call_releases: list[int] = []
+        self.release_flags: list[int] = []
+        # Seen on a 6741W: after our release of a call of our own it still
+        # sends on that call, a request to stop the sound and its own end.
+        self.teardown_frames = False
         # Every empty packet from the client: (flags, connection, sequence, acknowledgement).
         self.ack_log: list[tuple[int, bytes, int, int]] = []
         # The ring in progress, and what the client has done with it. Our
@@ -385,6 +389,13 @@ class FakePanel:
         if packet.opcode == OP_RELEASE:
             self.releases += 1
             self.call_releases.append(packet.body[2] if len(packet.body) > 2 else -1)
+            self.release_flags.append(packet.flags)
+            if self.teardown_frames:
+                answer = peer_connection_id(packet.connection)
+                stop = struct.pack(">HBB", OP_MEDIA_REQUEST, MEDIUM_AUDIO | MEDIUM_STOP, 2) + b"\x00" * 6
+                await self._send_ctp(answer, stop, FLAG_DATA, sequence=0x21, acknowledgement=packet.sequence + 1)
+                end = struct.pack(">HB", OP_RELEASE, 0)
+                await self._send_ctp(answer, end, FLAG_DATA_FIN, sequence=0x22, acknowledgement=packet.sequence + 1)
             return
         if packet.opcode in (OP_OPEN_DOOR, OP_OPEN_ACTUATOR) and self.ring_connection and self.drop_on_open_during_ring:
             await self.drop()

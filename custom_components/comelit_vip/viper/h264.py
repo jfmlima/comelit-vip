@@ -58,6 +58,15 @@ def starts_key_frame(payload: bytes) -> bool:
     return any(kind in (NAL_IDR, NAL_SPS) and first for kind, first, _unit in nal_units(payload))
 
 
+def _first_slice(payload: bytes, unit: bytes) -> bool:
+    """Return whether a slice is the first of its picture: its first macroblock is number 0.
+
+    A key frame sent as several slices is one picture, and is counted once.
+    """
+    body = unit if payload[0] & 0x1F == NAL_FU_A else unit[1:]
+    return bool(body) and bool(body[0] & 0x80)
+
+
 class _Bits:
     """Reads bits and Exp-Golomb numbers from a NAL unit, with its emulation prevention bytes removed."""
 
@@ -159,11 +168,15 @@ class VideoGate:
         self.packets = self.forwarded = self.frames = self.bytes = 0
         self.gaps = self.lost_packets = self.dropped_waiting = self.other_stream = self.idrs = self.resyncs = 0
         self.sources: set[tuple[int, int]] = set()
+        # How long the stream was held back after losses, waiting for a key frame. Not the wait at the start.
+        self.withheld = 0.0
+        self._closed_at: float | None = None
 
     def resync(self) -> None:
         """Close until the next key frame: something was lost after the gate."""
         if not self._waiting:
             self._waiting = True
+            self._closed_at = self._last_seen
             self.resyncs += 1
             if self.on_loss is not None:
                 self.on_loss()
@@ -199,7 +212,7 @@ class VideoGate:
             elif kind == NAL_PPS and first:
                 parameters = True
                 self.pps = unit
-            elif kind == NAL_IDR and first:
+            elif kind == NAL_IDR and first and _first_slice(packet.payload, unit):
                 self.idrs += 1
                 if self._last_idr is not None:
                     self._idr_gaps.append(now - self._last_idr)
@@ -207,6 +220,9 @@ class VideoGate:
         if self._waiting:
             if key:
                 self._waiting = False
+                if self._closed_at is not None:
+                    self.withheld += now - self._closed_at
+                    self._closed_at = None
             elif not parameters:
                 self.dropped_waiting += 1
                 return False
@@ -231,7 +247,9 @@ class VideoGate:
             "forwarded": self.forwarded,
             "sequence_gaps": self.gaps,
             "packets_lost": self.lost_packets,
+            # Packets, not pictures: a picture of a larger stream is several packets.
             "dropped_until_key_frame": self.dropped_waiting,
+            "withheld_after_loss_s": round(self.withheld, 2),
             "resyncs": self.resyncs,
             "packets_of_other_streams": self.other_stream,
             "sources": sorted(f"handle {handle:#06x} ssrc {ssrc:#010x}" for handle, ssrc in self.sources),

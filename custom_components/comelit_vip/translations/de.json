@@ -43,6 +43,9 @@
       },
       "debug_bundle": {
         "name": "Debug-Paket erstellen"
+      },
+      "door_hold_stop": {
+        "name": "Tür offen halten beenden"
       }
     },
     "sensor": {
@@ -66,6 +69,21 @@
       },
       "live_until": {
         "name": "Kamera live endet"
+      },
+      "live_transcript": {
+        "name": "Live-Transkript"
+      },
+      "last_transcript": {
+        "name": "Letztes Transkript"
+      },
+      "cooldown_ends": {
+        "name": "Live-Ansicht wieder möglich"
+      },
+      "last_door_release": {
+        "name": "Letzte Türöffnung"
+      },
+      "debug_capture": {
+        "name": "Debug-Aufzeichnung Größe"
       }
     },
     "event": {
@@ -106,6 +124,9 @@
       },
       "live_view": {
         "name": "Kamera live"
+      },
+      "debug_capture": {
+        "name": "Debug-Aufzeichnung"
       }
     },
     "select": {
@@ -119,6 +140,26 @@
       },
       "tts_volume": {
         "name": "Sprechlautstärke"
+      },
+      "door_hold": {
+        "name": "Tür offen halten"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "door_hold_seconds": "Tür offen halten (s)",
+          "door_hold_interval": "Abstand der Impulse beim Offenhalten",
+          "call_cooldown": "Pause nach einem eigenen Anruf",
+          "capture_days": "Debug-Aufzeichnung (Tage)",
+          "capture_max_mb": "Debug-Aufzeichnung: größte Größe",
+          "capture_bundle_hours": "Debug-Paket: Stunden der Aufzeichnung",
+          "video_size": "Angefragte Bildgröße",
+          "video_fps": "Angefragte Bildrate",
+          "video_bitrate": "Rate-Feld der Videoanfrage"
+        }
       }
     }
   }
