@@ -240,6 +240,7 @@ async def test_live_view_stats_have_the_first_frame_times_and_the_nudges(hass, o
     await _turn(hass, "on")
     await until(lambda: hub.last_call is not None and hub.last_call.audio_nudges == 2, passes=800)
     # Asked for again: the audio request alone, then with the voice status.
+    await until(lambda: len(panel.voice_statuses) == 2)  # the panel reads them a moment after they were sent
     assert [flag for _address, flag in panel.voice_statuses] == [1, 1]
     await panel.push_video(b"\x65picture", payload_type=99)
     await panel.push_audio()

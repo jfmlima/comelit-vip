@@ -393,9 +393,9 @@ class FakePanel:
             if self.teardown_frames:
                 answer = peer_connection_id(packet.connection)
                 stop = struct.pack(">HBB", OP_MEDIA_REQUEST, MEDIUM_AUDIO | MEDIUM_STOP, 2) + b"\x00" * 6
-                await self._send_ctp(answer, stop, FLAG_DATA, sequence=0x21, acknowledgement=packet.sequence + 1)
+                await self._send_ctp(answer, stop, FLAG_DATA, sequence=0x21, acknowledgement=(packet.sequence + 1) & 0xFF)
                 end = struct.pack(">HB", OP_RELEASE, 0)
-                await self._send_ctp(answer, end, FLAG_DATA_FIN, sequence=0x22, acknowledgement=packet.sequence + 1)
+                await self._send_ctp(answer, end, FLAG_DATA_FIN, sequence=0x22, acknowledgement=(packet.sequence + 1) & 0xFF)
             return
         if packet.opcode in (OP_OPEN_DOOR, OP_OPEN_ACTUATOR) and self.ring_connection and self.drop_on_open_during_ring:
             await self.drop()
