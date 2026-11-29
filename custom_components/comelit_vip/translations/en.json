@@ -59,7 +59,9 @@
           "call_budget": "Seconds of call per minute on the shared bus",
           "live_view": "Live view without a ring (calls the entrance on the shared bus)",
           "live_view_seconds": "Longest call to the entrance in seconds",
-          "probe_interval": "Wake probe interval in seconds"
+          "probe_interval": "Wake probe interval in seconds",
+          "preview_on_ring": "Preview on ring",
+          "preview_clip_seconds": "Preview clip in seconds (0: no clip)"
         },
         "data_description": {
           "expose_stream": "Off, only Home Assistant can open the stream. On, any device on the network can, and each open stream holds a call on the panel, during which the wall monitor cannot be used.",
@@ -69,7 +71,9 @@
           "call_budget": "Calls that Home Assistant places for a viewer may hold the bus this long within one minute. A call that brings no video is never repeated.",
           "live_view": "Off: Home Assistant never calls the entrance by itself. On: a call is placed only after an explicit action, that is the button Start live view, the button Update snapshot, the button or action Grab video, or the ring options below. Opening the camera alone never places one. Kit mode only. A call holds the bus that all flats share.",
           "live_view_seconds": "A call of Home Assistant's own is hung up after this time, whoever is still watching.",
-          "probe_interval": "While the connection is down and the monitor is not known to be in Kit mode, Home Assistant tries the monitor's port this often. A try is a plain TCP connect. The token is only sent once the port answers. Nothing of it reaches the bus."
+          "probe_interval": "While the connection is down and the monitor is not known to be in Kit mode, Home Assistant tries the monitor's port this often. A try is a plain TCP connect. The token is only sent once the port answers. Nothing of it reaches the bus.",
+          "preview_on_ring": "On a ring from an entrance, Home Assistant joins the ring's call without answering and keeps the first picture as the camera's still and as a file. The wall monitor and the phones keep ringing. The ring holds the bus anyway.",
+          "preview_clip_seconds": "A short clip of the visitor, saved next to the picture as an MP4 that phone notifications can play."
         }
       }
     }

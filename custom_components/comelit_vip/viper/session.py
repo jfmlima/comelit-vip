@@ -147,6 +147,7 @@ class CtpConnection:
         self.answered = False
         self.hung_up = False
         self.keep = False  # answered on purpose: not to be hung up as a side effect
+        self.answered_at: float | None = None
         self.cause: int | None = None
         self.deadline = 0.0
         self.confirmed = asyncio.Event()  # the panel confirmed our answer

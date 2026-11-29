@@ -6,6 +6,16 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
 ### Added
 
+- Preview on ring, on by default. A ring from an entrance is joined without
+  answering. Its first picture is saved and becomes the camera's still. A
+  short clip follows, as H.264 baseline MP4 with the index in front. New
+  options **Preview on ring** and **Preview clip**. Bus event `ring_preview`
+  with paths, media URLs and the time to the first frame.
+- Answering during a preview opens the sound on the preview's channels. No
+  channel is closed and opened again, and the viewers stay connected.
+- After an explicit answer the call is kept for 30 s without a viewer.
+- `last_ring_timing` in the diagnostics and on the call sensor.
+
 - A door press is one command however often the button is pressed. A second
   press while one is on its way joins it and gets its result.
 - On a ring from an entrance the integration replies at once, without
@@ -19,6 +29,8 @@ This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
 ### Changed
 
+- **Take a picture when somebody rings** is covered by **Preview on ring**.
+- Background work of the integration no longer delays unloading it.
 - A door press during a ring returns when the release is out, about 4 s
   sooner than before. The hang-up follows by itself 1.5 s later.
 - A press while that hang-up is under way waits for the call to end and then

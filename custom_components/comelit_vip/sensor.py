@@ -74,10 +74,10 @@ class ComelitVipCallState(ComelitVipEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the calls this session saw last. The panel keeps no log that can be read."""
-        return {"recent_calls": list(self.hub.call_log)}
+        return {"recent_calls": list(self.hub.call_log), "last_ring_timing": dict(self.hub.ring_timing)}
 
     def _handle_hub_event(self, kind: str, data: dict) -> None:
-        if kind in ("event", "connection", "live"):
+        if kind in ("event", "connection", "live", "snapshot"):
             self.async_write_ha_state()
 
 

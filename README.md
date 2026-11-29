@@ -293,6 +293,8 @@ your access point reports that the monitor joined the Wi-Fi.
 | Record on ring | off | Save a clip when somebody rings. |
 | Clip length | 15 s | How long that clip runs. |
 | Folder | `comelit_vip` inside Home Assistant's media folder | Where clips are written. Must be a media folder or an allowed path. On Home Assistant OS and in Docker that is `/media/comelit_vip`; in a venv it is `media/comelit_vip` under the configuration directory. |
+| Preview on ring | on | Join a ring from an entrance without answering; keep its first picture. Also replies to the ring at once, which makes a door press quicker. |
+| Preview clip | 5 s | Length of the clip of a ring, 0 to 30. 0: picture only. |
 | Live view without a ring | off | Allows calls of Home Assistant's own to the entrance. Kit mode only. |
 | Longest call to the entrance | 30 s | Such a call is hung up after this time, 10 to 120. |
 | Seconds of call per minute on the shared bus | 45 | How long the relay's own calls may hold the bus within a minute, 5 to 60. |
@@ -323,7 +325,36 @@ a button. The relay joins the ring's own call. The bus is in use anyway.
   [docs/two-way-talk.md](docs/two-way-talk.md) for go2rtc, WebRTC and the
   microphone.
 - When the last viewer of an answered call leaves, the call is hung up.
-- **Take a picture when somebody rings** takes its still from the ring itself.
+- **Preview on ring** (on by default) joins every ring from an entrance by
+  itself, without answering, and keeps the first picture and a short clip.
+
+### Preview on ring: what happens when
+
+Times are from the moment the ring reaches Home Assistant. The panel's own
+times are from other people's measurements on a 6741W; yours may differ.
+
+| When | What |
+|---|---|
+| 0 s | `ring` event. The integration replies to the ring without answering. |
+| 1 s | It joins the ring's call and asks for video. An ffmpeg starts reading the relay. |
+| 2 to 4 s | The first key frame. The picture is saved as `ring-<time>.jpg` in the clip folder and becomes the camera's still. Event `ring_preview` with `stage: picture`, `snapshot`, `snapshot_url`, `first_frame_ms`. |
+| 7 to 9 s | The clip is done: `ring-<time>.mp4`, H.264 baseline, index in front, no sound. Event `ring_preview` with `stage: clip`, `video`, `video_url`. |
+| any time | **Answer**: the sound opens on the channels the preview already has. Nothing is set up again. If no sound comes within 4 s, the call is joined once more on fresh channels. |
+| end of the ring | The preview ends with it. A clip that was cut short is still a valid file. |
+
+`snapshot_url` and `video_url` are paths under `/media/local/`, as phone
+notifications take them. They are empty if the clip folder is not inside Home
+Assistant's local media folder.
+
+The preview never answers and never places a call. It does not count against
+the bus guard. The last 40 ring files are kept; older ones are deleted.
+
+The attribute `last_ring_timing` of `sensor.*_call`, and the diagnostics, hold
+the measured times of the last ring: `first_frame_ms`, `snapshot_ms`,
+`clip_ms`, and after an answer `answer_ms` and `answer_to_audio_ms`.
+
+After an explicit answer the call is kept for 30 seconds even if nobody
+watches yet, so that a view opened from a notification still finds it.
 
 The sound is G.711 A-law. The relay offers it as a second RTSP track to a
 client that asks for the ONVIF backchannel, as go2rtc does, and to any client

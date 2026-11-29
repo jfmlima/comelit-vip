@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import logging
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,6 +25,7 @@ from .const import (
     CONNECTION_MAX_AGE,
     DEFAULT_CALL_BUDGET,
     DEFAULT_LIVE_VIEW_SECONDS,
+    DEFAULT_PREVIEW_CLIP_SECONDS,
     DEFAULT_RECONNECT_MAX,
     DEFAULT_RECORD_DIRNAME,
     DEFAULT_RECORD_SECONDS,
@@ -39,6 +40,7 @@ from .const import (
     EVENT_MISSED_CALL,
     EVENT_PANEL_WOKE,
     EVENT_RING,
+    EVENT_RING_PREVIEW,
     EVENT_VIDEO_GRABBED,
     GRAB_INTERVAL,
     GRAB_MAX_SECONDS,
@@ -57,6 +59,7 @@ from .const import (
     PROBE_INTERVAL,
     RECONNECT_BACKOFF,
     REGISTRATION_REFRESH,
+    RING_FILES_KEPT,
     STABLE_CONNECTION,
     STORM_COUNT,
     STORM_WINDOW,
@@ -84,6 +87,11 @@ IN_RING_HANGUP_DELAY = 1.5
 RING_VIEW_GRACE = 1.0
 # How long a press waits for our own hang-up to take effect before it goes the idle way.
 HANGUP_WAIT = 5.0
+# After an explicit answer, how long the call is kept without a viewer.
+ANSWER_VIEW_GRACE = 30.0
+# After an answer during a preview, how long the sound may take on the
+# preview's channels before the call is joined again on fresh ones.
+VOICE_FALLBACK = 4.0
 # The panel offers its media a moment after the ring starts.
 RING_SNAPSHOT_DELAY = 1.0
 
@@ -187,10 +195,16 @@ class ComelitVipHub:
         self.last_missed: datetime | None = None
         # Door presses: the ones in flight by target, and how the last ones went.
         self._opening: dict[str, asyncio.Task] = {}
+        self._tasks: set[asyncio.Task] = set()
         self.press_log: deque[dict] = deque(maxlen=20)
         # On a ring from an entrance, reply to it at once (without answering),
         # so that a later press only has to answer and release.
         self.prearm_ring = True
+        self.preview_on_ring = True
+        self.preview_clip_seconds: float = DEFAULT_PREVIEW_CLIP_SECONDS
+        # The timeline of the last ring, in ms from the ring.
+        self.ring_timing: dict = {}
+        self._ring_started = 0.0
         self.planned_recycles = 0
         self.grabs = 0
         self.grab_seconds = 0.0
@@ -224,6 +238,13 @@ class ComelitVipHub:
         being replaced on purpose counts as up until the replacement fails.
         """
         return (self.session.connected and self.session.registered) or self._replacing
+
+    def _spawn(self, coro: Coroutine, name: str) -> asyncio.Task:
+        """Start a task this hub owns. It is cancelled when the hub shuts down, and nothing waits for it."""
+        task = self.hass.async_create_background_task(coro, name)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
 
     @property
     def mode(self) -> str:
@@ -327,6 +348,8 @@ class ComelitVipHub:
         supervisor, self._supervisor = self._supervisor, None
         if supervisor is not None:
             await end_task(supervisor)
+        for task in list(self._tasks):
+            await end_task(task)
         await self._stop_processes()
         if self.relay is not None:
             await self.relay.stop()
@@ -750,14 +773,17 @@ class ComelitVipHub:
         self._notify("event", data)
         self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
         if entrance and self.prearm_ring:
-            self.hass.async_create_task(self._prearm(event), "comelit_vip.prearm")
+            self._spawn(self._prearm(event), "comelit_vip.prearm")
         if self._live is not None and self.relay is not None:
             # A call came in while we look at the entrance: give way at once.
             self._live["reason"] = "a call came in"
-            self.hass.async_create_task(self.relay.end_session(), "comelit_vip.yield")
-        if entrance and self.snapshot_on_ring:
+            self._spawn(self.relay.end_session(), "comelit_vip.yield")
+        if entrance:
+            self._ring_started = self.hass.loop.time()
+            self.ring_timing = {"at": event.received_at.isoformat()}
+        if entrance and (self.preview_on_ring or self.snapshot_on_ring):
             # From the ring's own call: no call of ours, and the visitor is still there.
-            self.hass.async_create_task(self._snapshot_during_ring(event), "comelit_vip.ring_snapshot")
+            self._spawn(self._ring_preview(event), "comelit_vip.ring_preview")
         # The panel refuses an outbound call during a ring (RELEASE cause 8).
         if entrance and self.live_view and (self.snapshot_on_ring or self.record_on_ring):
             self._captures_owed[event.connection] = event.origin
@@ -816,24 +842,113 @@ class ComelitVipHub:
         if target is None:
             return
         if self.snapshot_on_ring:
-            self.hass.async_create_task(self._snapshot_after_ring(target), "comelit_vip.snapshot")
+            self._spawn(self._snapshot_after_ring(target), "comelit_vip.snapshot")
         if self.record_on_ring:
-            self.hass.async_create_task(self.async_record_clip(target=target), "comelit_vip.record")
+            self._spawn(self.async_record_clip(target=target), "comelit_vip.record")
 
-    async def _snapshot_during_ring(self, event: RingEvent) -> None:
-        """Take a still of the visitor from the ring itself. Nobody is waiting, so log rather than raise."""
+    def _since_ring(self) -> int:
+        """Return the ms since the last ring from an entrance started."""
+        return round((asyncio.get_running_loop().time() - self._ring_started) * 1000)
+
+    def media_url(self, path: str | Path | None) -> str | None:
+        """Return the URL under which Home Assistant serves a file of its local media folder, for a notification."""
+        local = self.hass.config.media_dirs.get("local")
+        if path is None or local is None:
+            return None
+        try:
+            return "/media/local/" + Path(path).relative_to(local).as_posix()
+        except ValueError:
+            return None
+
+    async def _ring_preview(self, event: RingEvent) -> None:
+        """Join the ring without answering; keep its first picture and, if wanted, a short clip.
+
+        Nobody is waiting for this, so it logs rather than raises. It costs
+        the bus nothing: the ring holds it. It ends with the ring.
+        """
         await asyncio.sleep(RING_SNAPSHOT_DELAY)
         target = event.origin if self.config is None or self.config.is_entrance(event.origin) else self.config.entrance
-        if target is None or self._ring_for(target) is None:
+        if target is None or self._ring_for(target) is None or self.relay is None:
             return
+        url = self.stream_url("127.0.0.1", target)
+        directory = Path(self.record_path)
+        if url is None or not await self.hass.async_add_executor_job(self.hass.config.is_allowed_path, str(directory)):
+            _LOGGER.info("no preview of the ring: %s is not a media folder or an allowed path", directory)
+            return
+        stamp = event.received_at.strftime("%Y%m%d-%H%M%S")
+        picture = directory / f"ring-{stamp}.jpg"
+        clip = directory / f"ring-{stamp}.mp4" if self.preview_on_ring and self.preview_clip_seconds > 0 else None
         try:
-            await self.async_capture_snapshot(target, by="the snapshot on ring option")
-        except ViperError as err:
-            _LOGGER.info("no picture from the ring at %s: %s", target, err)
+            await self.hass.async_add_executor_job(_prepare_folder, directory)
+            await self.relay.prepare(target)
+        except Exception as err:
+            _LOGGER.info("no preview of the ring at %s: %s", target, err)
             return
-        # The picture owed after the ring is not needed any more.
-        if not self.record_on_ring:
-            self._captures_owed.pop(event.connection, None)
+        args = ["-rtsp_transport", "tcp", "-i", url, "-an"]
+        args += ["-map", "0:v", "-frames:v", "1", "-q:v", "3", "-update", "1", "-y", str(picture)]
+        if clip is not None:
+            # Re-encoded to what every phone plays, with the index in front so
+            # that a notification can start it at once.
+            args += ["-map", "0:v", "-t", str(self.preview_clip_seconds), "-an"]
+            args += ["-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-preset", "veryfast"]
+            args += ["-movflags", "+faststart", "-y", str(clip)]
+        timeout = (self.preview_clip_seconds if clip is not None else 0) + SNAPSHOT_TIMEOUT
+        ffmpeg = self._spawn(self._run_ffmpeg(args, timeout=timeout, capture=False), "comelit_vip.preview")
+        base = {"type": EVENT_RING_PREVIEW, "entrance": target, "origin": event.origin}
+        try:
+            still = b""
+            while not still:
+                still = await self.hass.async_add_executor_job(_read_jpeg, picture)
+                if ffmpeg.done():
+                    break
+                if not still:
+                    await asyncio.sleep(0.1)
+            if still:
+                self.snapshots[target] = still
+                self.snapshots_at[target] = datetime.now(UTC)
+                self.ring_timing["snapshot_ms"] = self._since_ring()
+                call = self.last_call
+                if call is not None and call.first_video_at is not None:
+                    self.ring_timing["first_frame_ms"] = round((call.first_video_at - self._ring_started) * 1000)
+                self._notify("snapshot", {"entrance": target, "bytes": len(still)})
+                self._fire(
+                    {
+                        **base,
+                        "stage": "picture",
+                        "snapshot": str(picture),
+                        "snapshot_url": self.media_url(picture),
+                        "first_frame_ms": self.ring_timing.get("first_frame_ms"),
+                        "snapshot_ms": self.ring_timing["snapshot_ms"],
+                    }
+                )
+                if not self.record_on_ring:
+                    self._captures_owed.pop(event.connection, None)  # the picture owed after the ring is not needed
+            _code, _out, stderr = await ffmpeg
+            size = await self.hass.async_add_executor_job(_size, clip) if clip is not None else 0
+            if size:
+                self.ring_timing["clip_ms"] = self._since_ring()
+                self._fire(
+                    {
+                        **base,
+                        "stage": "clip",
+                        "snapshot": str(picture) if still else None,
+                        "snapshot_url": self.media_url(picture) if still else None,
+                        "video": str(clip),
+                        "video_url": self.media_url(clip),
+                        "clip_ms": self.ring_timing["clip_ms"],
+                    }
+                )
+            elif not still:
+                _LOGGER.info("no picture from the ring at %s: %s", target, stderr.decode(errors="replace").strip()[:300])
+        finally:
+            if not ffmpeg.done():
+                await end_task(ffmpeg)
+
+    def _fire(self, data: dict) -> None:
+        """Send an event to the entities and to the bus."""
+        data = {**data, "timestamp": datetime.now(UTC).isoformat()}
+        self._notify("event", data)
+        self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
 
     async def _snapshot_after_ring(self, target: str) -> None:
         """Take the picture owed after a ring; nobody is waiting, so log rather than raise."""
@@ -1012,7 +1127,7 @@ class ComelitVipHub:
                 self.press_log[-1]["joined"] += 1
             await asyncio.shield(running)
             return
-        task = self.hass.async_create_task(self._open_timed(target), "comelit_vip.open")
+        task = self._spawn(self._open_timed(target), "comelit_vip.open")
         self._opening[target.key] = task
         try:
             # Shielded: the command of a press that is given up on still finishes cleanly.
@@ -1108,7 +1223,7 @@ class ComelitVipHub:
         mark("released")
         if for_this:
             # Not waited for: the press is done once the release is out.
-            self.hass.async_create_task(self._hang_up_after_release(ring), "comelit_vip.release_hangup")
+            self._spawn(self._hang_up_after_release(ring), "comelit_vip.release_hangup")
 
     async def _hang_up_after_release(self, ring: CtpConnection) -> None:
         """Hang up the ring we answered only to release the door, unless somebody took the call meanwhile."""
@@ -1126,15 +1241,35 @@ class ComelitVipHub:
             raise ViperError("nobody is ringing")
         if not self._is_entrance_call(ring.event):
             raise ViperError("this is not a call from an entrance; there is nobody to talk to")
+        loop = asyncio.get_running_loop()
+        pressed = loop.time()
         async with self._ring_lock:
-            # A viewer may be watching the ring already. Its channels go before
-            # the answer; the relay then joins the answered call, with sound.
-            call = self.last_call
-            if call is not None and call.inbound is ring and not call.voice:
-                await call.close()
             ring.keep = True  # an explicit answer: a door press no longer hangs up
+            ring.answered_at = pressed
             await self.session.answer(ring)
             self._mark_answered(ring)
+            self.ring_timing["answer_ms"] = round((loop.time() - pressed) * 1000)
+            # A preview may be running: the ring was joined when it started.
+            # Its channels are kept and the sound is opened on them, so the
+            # viewers stay and nothing has to be set up again.
+            call = self.last_call
+            if call is not None and call.inbound is ring and not call.voice and call.conn is not None:
+                with contextlib.suppress(ViperError, OSError):
+                    await call.open_voice()
+                self._spawn(self._watch_voice(call, ring, pressed), "comelit_vip.voice_watch")
+
+    async def _watch_voice(self, call: VideoCall, ring: CtpConnection, pressed: float) -> None:
+        """Note when the sound came. If it does not, join the call again on fresh channels."""
+        loop = asyncio.get_running_loop()
+        while loop.time() - pressed < VOICE_FALLBACK and not ring.ended.is_set():
+            if call.first_audio_at is not None:
+                self.ring_timing["answer_to_audio_ms"] = round((call.first_audio_at - pressed) * 1000)
+                return
+            await asyncio.sleep(0.05)
+        if ring.ended.is_set() or call.conn is None:
+            return
+        _LOGGER.info("no sound on the channels of the preview; joining the call again on fresh ones")
+        await call.close()
 
     @callback
     def _ring_view_closed(self, ring: CtpConnection) -> None:
@@ -1147,13 +1282,18 @@ class ComelitVipHub:
             return
 
         async def _hang_up_if_alone() -> None:
-            await asyncio.sleep(RING_VIEW_GRACE)
+            # After an explicit answer the viewer may still be on its way: the
+            # answer came from a notification, the view opens a moment later.
+            waited = asyncio.get_running_loop().time() - (ring.answered_at or 0.0)
+            await asyncio.sleep(max(RING_VIEW_GRACE, ANSWER_VIEW_GRACE - waited if ring.keep else 0.0))
+            if ring.ended.is_set():
+                return
             if self.relay is not None and self.relay.serving is not None:
                 return  # the relay joined the call again
             with contextlib.suppress(ViperError):
                 await self.session.hang_up(ring)
 
-        self.hass.async_create_task(_hang_up_if_alone(), "comelit_vip.ring_view")
+        self._spawn(_hang_up_if_alone(), "comelit_vip.ring_view")
 
     async def async_hang_up(self) -> None:
         """Hang up the call Home Assistant answered, or a call of its own."""
@@ -1242,7 +1382,7 @@ class ComelitVipHub:
         if self._live is None or self.relay is None:
             return
         self._live["reason"] = f"the limit of {self.live_view_seconds:.0f} s"
-        self.hass.async_create_task(self.relay.end_session(), "comelit_vip.live_limit")
+        self._spawn(self.relay.end_session(), "comelit_vip.live_limit")
 
     @callback
     def _live_ended(self) -> None:
@@ -1528,3 +1668,29 @@ async def _end(process: asyncio.subprocess.Process) -> None:
             process.kill()
         with contextlib.suppress(Exception):
             await process.wait()
+
+
+def _prepare_folder(directory: Path) -> None:
+    """Create the folder for the files of a ring and delete the oldest of them."""
+    directory.mkdir(parents=True, exist_ok=True)
+    files = sorted(directory.glob("ring-*.*"), key=lambda path: path.name)
+    for old in files[: max(len(files) - RING_FILES_KEPT, 0)]:
+        with contextlib.suppress(OSError):
+            old.unlink()
+
+
+def _read_jpeg(path: Path) -> bytes:
+    """Return a JPEG file's bytes once it is complete, else nothing."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return b""
+    return data if data[:2] == b"\xff\xd8" and data.rstrip(b"\x00")[-2:] == b"\xff\xd9" else b""
+
+
+def _size(path: Path) -> int:
+    """Return a file's size, 0 if it is not there."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0

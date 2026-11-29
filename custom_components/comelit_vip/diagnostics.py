@@ -48,6 +48,8 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Comelit
         "server_info": async_redact_data(hub.server_info or {}, REDACT),
         "call_state": hub.call_state,
         "door_presses": list(hub.press_log),
+        # ms from the ring; answer_to_audio_ms from the answer.
+        "last_ring_timing": dict(hub.ring_timing),
         "recent_calls": list(hub.call_log),
         "bus_guard": hub.guard_report(),
         "calls_of_our_own": hub.live_report(),

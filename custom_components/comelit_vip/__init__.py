@@ -21,6 +21,8 @@ from .const import (
     CONF_LIVE_VIEW_SECONDS,
     CONF_MONITOR_MODE,
     CONF_PANEL_CACHE,
+    CONF_PREVIEW_CLIP_SECONDS,
+    CONF_PREVIEW_ON_RING,
     CONF_PROBE_INTERVAL,
     CONF_RECONNECT_MAX,
     CONF_RECORD_ON_RING,
@@ -34,6 +36,7 @@ from .const import (
     DEFAULT_CALL_BUDGET,
     DEFAULT_LIVE_VIEW_SECONDS,
     DEFAULT_PORT,
+    DEFAULT_PREVIEW_CLIP_SECONDS,
     DEFAULT_RECORD_SECONDS,
     DEFAULT_RTSP_PORT,
     DEFAULT_WEB_PORT,
@@ -164,6 +167,9 @@ def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
     reconnect = entry.options.get(CONF_RECONNECT_MAX)
     hub.reconnect_option = float(reconnect) if reconnect else None
     hub.probe_interval = float(entry.options.get(CONF_PROBE_INTERVAL, PROBE_INTERVAL))
+    hub.preview_on_ring = entry.options.get(CONF_PREVIEW_ON_RING, True)
+    hub.prearm_ring = hub.preview_on_ring
+    hub.preview_clip_seconds = float(entry.options.get(CONF_PREVIEW_CLIP_SECONDS, DEFAULT_PREVIEW_CLIP_SECONDS))
     hub.live_view = entry.options.get(CONF_LIVE_VIEW, False)
     hub.live_view_seconds = float(entry.options.get(CONF_LIVE_VIEW_SECONDS, DEFAULT_LIVE_VIEW_SECONDS))
     hub.call_budget = float(entry.options.get(CONF_CALL_BUDGET, DEFAULT_CALL_BUDGET))

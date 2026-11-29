@@ -119,6 +119,10 @@ class VideoCall:
         self._talk_buffer = bytearray()
         self._talker: asyncio.Task | None = None
         self._audio_offered = 0
+        # Loop times, for the timeline of a ring.
+        self.first_video_at: float | None = None
+        self.first_audio_at: float | None = None
+        self.voice_asked_at: float | None = None
         self._voice_conn: CtpConnection | None = None
         self.log = logger or _LOGGER
         self.resolution = HD_RESOLUTION if hd else SD_RESOLUTION
@@ -229,28 +233,40 @@ class VideoCall:
         self.udp_handle = await self.session.open_channel("UDPM")
         await self._open_media_channels()
         if conn.answered:
-            assert self.audio_handle is not None
-            offer = _AUDIO_OFFER + struct.pack("<H", self.audio_handle) + b"\x00\x00"
-            await conn.send(offer, FLAG_DATA)
-            # The panel usually sends its own audio request right after the answer.
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(conn.tx_ready.wait(), PANEL_AUDIO_WAIT)
-            self.tx_handle = conn.tx_handle
-            if self.tx_handle is None:
-                self.log.warning("the panel named no channel for our sound; talk-back goes to our audio channel")
-            # Without the voice status the panel takes the audio request and sends no sound.
-            address = (conn.event.origin if conn.event is not None else "") or self.target
-            await conn.send(build_voice_status(address, True), FLAG_DATA)
-            self.voice = True
-            self._voice_conn = conn
-            await conn.send(offer, FLAG_DATA)
-            await self._request_video()
-            self._talker = asyncio.create_task(self._talk(), name="comelit_vip.call_talk")
+            await self.open_voice()
         else:
             await self._request_video()
         self._watcher = asyncio.create_task(self._watch_inbound(conn), name="comelit_vip.call_watch")
         self._media_watcher = asyncio.create_task(self._watch_media(), name="comelit_vip.call_media")
         self._refresher = asyncio.create_task(self._refresh_video(), name="comelit_vip.call_refresh")
+
+    async def open_voice(self) -> None:
+        """Open the sound of an answered ring, on the channels this call already has.
+
+        Also for a preview that is running when the ring is answered: nothing
+        is closed and opened again, so the viewers stay and the sound starts
+        as soon as the panel sends it.
+        """
+        conn = self.inbound
+        if conn is None or not conn.answered or self.voice or self._closed or self.audio_handle is None:
+            return
+        self.voice_asked_at = asyncio.get_running_loop().time()
+        offer = _AUDIO_OFFER + struct.pack("<H", self.audio_handle) + b"\x00\x00"
+        await conn.send(offer, FLAG_DATA)
+        # The panel usually sends its own audio request right after the answer.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(conn.tx_ready.wait(), PANEL_AUDIO_WAIT)
+        self.tx_handle = conn.tx_handle
+        if self.tx_handle is None:
+            self.log.warning("the panel named no channel for our sound; talk-back goes to our audio channel")
+        # Without the voice status the panel takes the audio request and sends no sound.
+        address = (conn.event.origin if conn.event is not None else "") or self.target
+        await conn.send(build_voice_status(address, True), FLAG_DATA)
+        self.voice = True
+        self._voice_conn = conn
+        await conn.send(offer, FLAG_DATA)
+        await self._request_video()
+        self._talker = asyncio.create_task(self._talk(), name="comelit_vip.call_talk")
 
     async def _watch_inbound(self, conn: CtpConnection) -> None:
         """Finish when the ring this call takes part in is over."""
@@ -340,11 +356,15 @@ class VideoCall:
             )
         if packet.payload_type in AUDIO_PAYLOAD_TYPES:
             self.audio_frames += 1
+            if self.first_audio_at is None:
+                self.first_audio_at = self._last_media
             if not self.voice or packet.payload_type != AUDIO_PAYLOAD_TYPE:
                 return
         else:
             self.frames += 1
             self.pictures += packet.marker
+            if self.first_video_at is None:
+                self.first_video_at = self._last_media
         if self._video_q.full():
             with contextlib.suppress(asyncio.QueueEmpty):
                 self._video_q.get_nowait()

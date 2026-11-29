@@ -27,6 +27,7 @@ async def panel(socket_enabled, monkeypatch):
     monkeypatch.setattr("custom_components.comelit_vip.hub.async_discover", _no_discovery)
     monkeypatch.setattr("custom_components.comelit_vip.viper.session.ANSWER_CONFIRM_TIMEOUT", 0.3)
     monkeypatch.setattr("custom_components.comelit_vip.hub.RING_VIEW_GRACE", 0.05)
+    monkeypatch.setattr("custom_components.comelit_vip.hub.ANSWER_VIEW_GRACE", 0.05)
     monkeypatch.setattr("custom_components.comelit_vip.hub.RING_SNAPSHOT_DELAY", 0.05)
     panel = FakePanel()
     await panel.start()
@@ -496,25 +497,6 @@ async def test_leaving_a_preview_ends_nothing(hass, entry, panel):
 
     assert panel.hangups == 0
     assert hub.session.inbound_call() is not None
-
-
-async def test_snapshot_on_ring_comes_from_the_ring_itself(hass, entry, panel):
-    hub = entry.runtime_data
-    ran: list[list[str]] = []
-
-    async def _ffmpeg(args, *, timeout, capture):
-        ran.append(list(args))
-        return 0, b"jpeg of the visitor", b""
-
-    hub._run_ffmpeg = _ffmpeg
-    hub.snapshot_on_ring = True
-
-    await panel.ring()
-    await until(lambda: hub.snapshots.get(ENTRANCE) == b"jpeg of the visitor")
-
-    assert panel.calls == 0  # no call of our own, and the option for those is off
-    assert not panel.answered
-    assert "-an" in ran[0]
 
 
 async def test_after_the_ring_the_stream_is_closed_again(hass, entry, panel):

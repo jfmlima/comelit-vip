@@ -210,7 +210,7 @@ async def test_snapshot_on_ring(hass, panel, monkeypatch):
     hub.live_view = True  # the picture after the ring is a call of our own
     taken = []
     monkeypatch.setattr(hub, "async_capture_snapshot", lambda target: _record(taken, target))
-    monkeypatch.setattr(hub, "_snapshot_during_ring", _nothing)  # the picture from the ring itself has its own tests
+    monkeypatch.setattr(hub, "_ring_preview", _nothing)  # the picture from the ring itself has its own tests
 
     connection = await panel.ring()
     await asyncio.sleep(0.05)
@@ -397,7 +397,7 @@ async def test_floor_call_ending_does_not_release_a_visitors_capture(hass, panel
     hub.live_view = True  # the picture after the ring is a call of our own
     taken = []
     monkeypatch.setattr(hub, "async_capture_snapshot", lambda target: _record(taken, target))
-    monkeypatch.setattr(hub, "_snapshot_during_ring", _nothing)  # the picture from the ring itself has its own tests
+    monkeypatch.setattr(hub, "_ring_preview", _nothing)  # the picture from the ring itself has its own tests
 
     visitor = await panel.ring(connection=b"\x77\x0c")
     chime = await panel.ring(tag=b"FF", connection=b"\x0a\xac")

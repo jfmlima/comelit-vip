@@ -22,6 +22,14 @@ CONF_RECONNECT_MAX: Final = "reconnect_max"
 CONF_MONITOR_MODE: Final = "monitor_mode"
 CONF_PROBE_INTERVAL: Final = "probe_interval"
 CONF_CALL_BUDGET: Final = "call_budget"
+# On a ring from an entrance, join the ring's call without answering and take
+# a still, and a short clip if wanted. The ring holds the bus anyway.
+CONF_PREVIEW_ON_RING: Final = "preview_on_ring"
+CONF_PREVIEW_CLIP_SECONDS: Final = "preview_clip_seconds"
+DEFAULT_PREVIEW_CLIP_SECONDS: Final = 5
+MAX_PREVIEW_CLIP_SECONDS: Final = 30
+RING_FILES_KEPT: Final = 40  # stills and clips of rings; older ones are deleted
+EVENT_RING_PREVIEW: Final = "ring_preview"
 # Self activation: a call Home Assistant places to see the entrance when
 # nobody rang. It holds the shared bus, so it is off unless switched on, and
 # even then only an explicit action starts one.

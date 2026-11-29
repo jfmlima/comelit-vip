@@ -11,6 +11,16 @@ pytest_plugins = ["pytest_homeassistant_custom_component"] if _HAS_HA else []
 if _HAS_HA:
 
     @pytest.fixture(autouse=True)
+    def no_real_ffmpeg(request, monkeypatch):
+        """Keep the ring preview from starting a real ffmpeg; a test that wants one sets its own."""
+        from custom_components.comelit_vip.hub import ComelitVipHub
+
+        if request.node.name.startswith("test_binary_"):
+            return  # these test the lookup of the binary itself
+
+        monkeypatch.setattr(ComelitVipHub, "_ffmpeg_binary", lambda self: "/nonexistent/ffmpeg")
+
+    @pytest.fixture(autouse=True)
     def auto_enable_custom_integrations(enable_custom_integrations):
         """Let Home Assistant load the integration from custom_components."""
         return
