@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.storage import Store
 
 from . import debug
 from .const import (
@@ -100,6 +101,8 @@ IN_RING_HANGUP_DELAY = 1.5
 # After the last viewer of an answered ring left: how long the relay gets to
 # join again before the call is hung up.
 RING_VIEW_GRACE = 1.0
+HISTORY_CALLS = 50
+HISTORY_SAVE_DELAY = 5.0
 # How long a press waits for our own hang-up to take effect before it goes the idle way.
 HANGUP_WAIT = 5.0
 # After an explicit answer, how long the call is kept without a viewer.
@@ -214,7 +217,11 @@ class ComelitVipHub:
         self._ring_lock = asyncio.Lock()
         # Calls in progress by connection id, and the last ones that ended.
         self._calls: dict[bytes, dict] = {}
-        self.call_log: deque[dict] = deque(maxlen=20)
+        self.call_log: deque[dict] = deque(maxlen=HISTORY_CALLS)
+        # What survives a restart: calls, presses, times, the last picture. Never sound, never words.
+        self._store: Store = Store(hass, 1, f"{DOMAIN}.{entry_id}.history")
+        self.last_pictures: dict[str, dict] = {}
+        self._gain_once: float | None = None
         self.last_missed: datetime | None = None
         # Door presses: the ones in flight by target, and how the last ones went.
         self._opening: dict[str, asyncio.Task] = {}
@@ -255,7 +262,8 @@ class ComelitVipHub:
         # Takes the entrance's sound of an answered call, A-law, while somebody listens.
         self.audio_sink: Callable[[bytes], None] | None = None
         self.speak_auto_answer = True
-        self.talk_gain = DEFAULT_TALK_GAIN
+        self.talk_gain: float = DEFAULT_TALK_GAIN
+        self.talk_gain_default: float | None = None
         self._speak_lock = asyncio.Lock()
         self._ring_started = 0.0
         self.planned_recycles = 0
@@ -291,6 +299,52 @@ class ComelitVipHub:
         being replaced on purpose counts as up until the replacement fails.
         """
         return (self.session.connected and self.session.registered) or self._replacing
+
+    # ------------------------------------------------------------------ history
+    def _history(self) -> dict:
+        """Return what is kept across restarts. Bounded by count; no sound and no words of anybody."""
+        return {
+            "calls": list(self.call_log),
+            "door_presses": list(self.press_log),
+            "last_ring": self.last_ring.isoformat() if self.last_ring else None,
+            "last_missed": self.last_missed.isoformat() if self.last_missed else None,
+            "ring_timing": dict(self.ring_timing),
+            "pictures": dict(self.last_pictures),
+        }
+
+    @callback
+    def _save_history(self) -> None:
+        self._store.async_delay_save(self._history, HISTORY_SAVE_DELAY)
+
+    async def _load_history(self) -> None:
+        """Take the history of before the restart, so that sensors and the camera have it before the panel answers."""
+        data = await self._store.async_load() or {}
+        self.call_log.extend(data.get("calls", []))
+        self.press_log.extend(data.get("door_presses", []))
+        self.ring_timing = dict(data.get("ring_timing") or {})
+        with contextlib.suppress(TypeError, ValueError):
+            self.last_ring = datetime.fromisoformat(data["last_ring"]) if data.get("last_ring") else None
+            self.last_missed = datetime.fromisoformat(data["last_missed"]) if data.get("last_missed") else None
+        self.last_pictures = {k: v for k, v in (data.get("pictures") or {}).items() if isinstance(v, dict)}
+        for target, picture in self.last_pictures.items():
+            still = await self.hass.async_add_executor_job(_read_jpeg, Path(picture.get("snapshot") or "/nonexistent"))
+            if still:
+                self.snapshots[target] = still
+                with contextlib.suppress(TypeError, ValueError):
+                    self.snapshots_at[target] = datetime.fromisoformat(picture["at"])
+
+    async def async_clear_history(self) -> None:
+        """Forget the calls, the presses, the times and the last pictures. Files in the clip folder stay."""
+        self.call_log.clear()
+        self.press_log.clear()
+        self.last_ring = self.last_missed = None
+        self.ring_timing = {}
+        self.last_pictures = {}
+        self.snapshots.clear()
+        self.snapshots_at.clear()
+        await self._store.async_remove()
+        self._notify("event", {})
+        self._notify("snapshot", {})
 
     def _link_event(self, what: str, cause: str, level: int = logging.INFO) -> None:
         """Log one change of the link with its cause, and keep it for the diagnostics."""
@@ -359,6 +413,7 @@ class ComelitVipHub:
         the supervisor connects when the monitor is back. A monitor in
         Building mode is off the network except around a call.
         """
+        await self._load_history()
         try:
             await self._connect()
         except ViperAuthError:
@@ -411,6 +466,7 @@ class ComelitVipHub:
         supervisor, self._supervisor = self._supervisor, None
         if supervisor is not None:
             await end_task(supervisor)
+        await self._store.async_save(self._history())
         for task in list(self._tasks):
             await end_task(task)
         await self._stop_processes()
@@ -943,6 +999,7 @@ class ComelitVipHub:
         _CALL.info(
             "call from %s ended: cause %s, answered here %s, after %s s", event.origin or "?", cause, answered, duration
         )
+        self._save_history()
         data = {"type": EVENT_CALL_ENDED, **base, "answered": answered, "duration": duration}
         self._notify("event", data)
         self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
@@ -1029,6 +1086,12 @@ class ComelitVipHub:
                 call = self.last_call
                 if call is not None and call.first_video_at is not None:
                     self.ring_timing["first_frame_ms"] = round((call.first_video_at - self._ring_started) * 1000)
+                self.last_pictures[target] = {
+                    "snapshot": str(picture),
+                    "video": None,
+                    "at": self.snapshots_at[target].isoformat(),
+                }
+                self._save_history()
                 self._notify("snapshot", {"entrance": target, "bytes": len(still)})
                 self._fire(
                     {
@@ -1047,6 +1110,9 @@ class ComelitVipHub:
             size = await self.hass.async_add_executor_job(_size, clip) if clip is not None else 0
             if size:
                 self.ring_timing["clip_ms"] = self._since_ring()
+                if target in self.last_pictures:
+                    self.last_pictures[target]["video"] = str(clip)
+                self._save_history()
                 self._fire(
                     {
                         **base,
@@ -1353,6 +1419,7 @@ class ComelitVipHub:
         finally:
             record["ms"] = round((loop.time() - started) * 1000)
             record["steps_ms"] = steps
+            self._save_history()
             data = {"type": EVENT_DOOR_RELEASED, **{k: v for k, v in record.items() if k != "at"}, "timestamp": record["at"]}
             self._notify("event", data)
             self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
@@ -1494,7 +1561,11 @@ class ComelitVipHub:
         ``data`` is the sound itself, in any format ffmpeg knows; ``source``
         a URL or a file to read it from.
         """
-        args = ["-i", source or "pipe:0", "-vn", "-t", str(SPEAK_MAX_SECONDS), "-af", f"volume={self.talk_gain / 100:.2f}"]
+        gain, self._gain_once = (self.talk_gain if self._gain_once is None else self._gain_once), None
+        # The gain comes before the A-law encoding, and a limiter after the
+        # gain: loud is compressed at the top instead of being cut off flat.
+        filters = f"volume={max(gain, 0) / 100:.2f},alimiter=limit=0.89:attack=5:release=50:level=disabled"
+        args = ["-i", source or "pipe:0", "-vn", "-t", str(SPEAK_MAX_SECONDS), "-af", filters]
         args += ["-ar", "8000", "-ac", "1", "-f", "alaw", "pipe:1"]
         code, alaw, stderr = await self._run_ffmpeg(args, timeout=30, capture=True, stdin=data if source is None else None)
         if code != 0 or not alaw:
@@ -1588,7 +1659,14 @@ class ComelitVipHub:
         self._fire({"type": EVENT_SPOKEN, **result})
         return result
 
-    async def async_speak(self, text: str | None = None, *, media: str | None = None, by: str = "the speak action") -> dict:
+    async def async_speak(
+        self,
+        text: str | None = None,
+        *,
+        media: str | None = None,
+        volume: float | None = None,
+        by: str = "the speak action",
+    ) -> dict:
         """Say a text or play a sound at the entrance, through the intercom's Assist satellite.
 
         The satellite's pipeline provides the voice: its text-to-speech
@@ -1599,10 +1677,13 @@ class ComelitVipHub:
         self.speakable_ring()  # fail before anything is rendered
         if self.satellite is None:
             raise ViperError("the intercom's Assist satellite is not set up")
+        self._gain_once = volume  # for this one utterance
         try:
             await self.satellite.async_internal_announce(message=text or None, media_id=media or None, preannounce=False)
         except HomeAssistantError as err:
             raise ViperError(str(err)) from err
+        finally:
+            self._gain_once = None
         return dict(self.last_said)
 
     @staticmethod

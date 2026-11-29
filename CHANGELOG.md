@@ -19,6 +19,23 @@ Tested against the fake panel. Not yet tested against a real one.
 - The log of calls of our own carries `sound`, `audio_frames`,
   `first_audio_ms` and `talk_back_frames_sent`.
 
+- History survives a restart. The last 50 calls, the last 20 door presses,
+  the times of the last ring and the last missed call, the timings of the
+  last ring and the last picture of each entrance are kept in Home
+  Assistant's storage and are there again before the panel answers. The
+  camera shows the last visitor, not a placeholder. No sound and no words
+  are stored. Action `comelit_vip.clear_history`.
+- `number.*_tts_volume`, 0 to 200 %, for everything said at the entrance. It
+  applies from the next utterance and is kept across a restart. The option is
+  its starting value. `comelit_vip.speak` takes `volume` for one utterance.
+- A limiter after the gain, before the A-law encoding, so that loud is
+  compressed instead of clipped.
+
+### Changed
+
+- The option **Volume of spoken text and sounds** goes from 0 to 200 %. A
+  value above 200 from 0.3.0 is read as 200.
+
 ### Unchanged on purpose
 
 - A conversation of the satellite, and with it the responder, needs a ring.

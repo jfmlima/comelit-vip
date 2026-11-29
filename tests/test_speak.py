@@ -243,7 +243,7 @@ async def test_sound_goes_through_ffmpeg_to_alaw_with_the_volume(hass, panel):
 
         (args, stdin), (url_args, url_stdin) = ran
         assert stdin == b"wav bytes" and args[args.index("-i") + 1] == "pipe:0"
-        assert args[args.index("-af") + 1] == "volume=1.50"
+        assert args[args.index("-af") + 1].startswith("volume=1.50,alimiter=")
         assert args[-7:] == ["-ar", "8000", "-ac", "1", "-f", "alaw", "pipe:1"]
         assert url_args[url_args.index("-i") + 1] == "http://ha.local/a.mp3" and url_stdin is None
         with pytest.raises(ViperError, match="Invalid data"):

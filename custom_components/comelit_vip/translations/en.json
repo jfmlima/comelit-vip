@@ -233,6 +233,9 @@
     "number": {
       "live_view_timeout": {
         "name": "Live view timeout"
+      },
+      "tts_volume": {
+        "name": "Speaking volume"
       }
     }
   },
@@ -324,6 +327,10 @@
         "media": {
           "name": "Sound",
           "description": "Instead of a text: a media source id, or the path of a sound file in a media folder."
+        },
+        "volume": {
+          "name": "Volume",
+          "description": "In percent, for this one time, instead of the Speaking volume entity."
         }
       }
     },
@@ -440,6 +447,20 @@
     "delete_transcripts": {
       "name": "Delete transcripts",
       "description": "Deletes every stored transcript.",
+      "fields": {
+        "device_id": {
+          "name": "Intercom",
+          "description": "The intercom, if there is more than one."
+        },
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The intercom's config entry, instead of the device."
+        }
+      }
+    },
+    "clear_history": {
+      "name": "Clear history",
+      "description": "Forgets the stored calls, door presses, times and last pictures. Files in the clip folder stay.",
       "fields": {
         "device_id": {
           "name": "Intercom",

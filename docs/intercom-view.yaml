@@ -41,6 +41,8 @@
             - entity: sensor.comelit_intercom_live_view_ends
               name: Endet
               format: relative
+            - entity: number.comelit_intercom_speaking_volume
+              name: Sprechlautstärke
         - type: horizontal-stack
           cards:
             - type: button

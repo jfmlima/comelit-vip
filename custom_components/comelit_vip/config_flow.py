@@ -344,8 +344,8 @@ class ComelitVipOptionsFlow(OptionsFlow):
                     CONF_SPEAKER_ID_URL, description={"suggested_value": options.get(CONF_SPEAKER_ID_URL, "")}
                 ): TextSelector(),
                 vol.Optional(CONF_SPEAK_AUTO_ANSWER, default=options.get(CONF_SPEAK_AUTO_ANSWER, True)): BooleanSelector(),
-                vol.Optional(CONF_TALK_GAIN, default=options.get(CONF_TALK_GAIN, DEFAULT_TALK_GAIN)): NumberSelector(
-                    NumberSelectorConfig(min=10, max=400, step=5, mode=NumberSelectorMode.SLIDER, unit_of_measurement="%")
+                vol.Optional(CONF_TALK_GAIN, default=min(options.get(CONF_TALK_GAIN, DEFAULT_TALK_GAIN), 200)): NumberSelector(
+                    NumberSelectorConfig(min=0, max=200, step=5, mode=NumberSelectorMode.SLIDER, unit_of_measurement="%")
                 ),
                 vol.Optional(CONF_SNAPSHOT_ON_RING, default=options.get(CONF_SNAPSHOT_ON_RING, False)): BooleanSelector(),
                 vol.Optional(CONF_RECORD_ON_RING, default=options.get(CONF_RECORD_ON_RING, False)): BooleanSelector(),

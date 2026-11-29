@@ -62,6 +62,12 @@ speak:
       example: media-source://media_source/local/sounds/moment.mp3
       selector:
         text:
+    volume:
+      selector:
+        number:
+          min: 0
+          max: 200
+          unit_of_measurement: "%"
 quick_reply:
   fields:
     device_id:
@@ -159,6 +165,16 @@ delete_voices:
       selector:
         text:
 delete_transcripts:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: comelit_vip
+    entry_id:
+      selector:
+        config_entry:
+          integration: comelit_vip
+clear_history:
   fields:
     device_id:
       selector:

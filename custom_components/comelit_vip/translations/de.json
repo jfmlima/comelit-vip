@@ -116,6 +116,9 @@
     "number": {
       "live_view_timeout": {
         "name": "Kamera live Dauer"
+      },
+      "tts_volume": {
+        "name": "Sprechlautstärke"
       }
     }
   }

@@ -65,9 +65,11 @@ from .const import (
     GRAB_MAX_SECONDS,
     GRAB_SECONDS,
     MAX_QUICK_REPLIES,
+    MAX_TALK_GAIN,
     MODE_AUTO,
     PROBE_INTERVAL,
     SERVICE_ANSWER,
+    SERVICE_CLEAR_HISTORY,
     SERVICE_DELETE_TRANSCRIPTS,
     SERVICE_DELETE_VOICES,
     SERVICE_ENROLL_VOICE,
@@ -229,7 +231,10 @@ def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
         hub.speaker_id = None
     hub.conversation_max_seconds = float(entry.options.get(CONF_CONVERSATION_SECONDS, DEFAULT_CONVERSATION_SECONDS))
     hub.speak_auto_answer = entry.options.get(CONF_SPEAK_AUTO_ANSWER, True)
-    hub.talk_gain = int(entry.options.get(CONF_TALK_GAIN, DEFAULT_TALK_GAIN))
+    default_gain = min(int(entry.options.get(CONF_TALK_GAIN, DEFAULT_TALK_GAIN)), MAX_TALK_GAIN)
+    if default_gain != hub.talk_gain_default:
+        # The option is the default; the number entity sets the volume from then on.
+        hub.talk_gain_default = hub.talk_gain = default_gain
     hub.preview_on_ring = entry.options.get(CONF_PREVIEW_ON_RING, True)
     hub.prearm_ring = hub.preview_on_ring
     hub.preview_clip_seconds = float(entry.options.get(CONF_PREVIEW_CLIP_SECONDS, DEFAULT_PREVIEW_CLIP_SECONDS))
@@ -301,7 +306,12 @@ def _register_services(hass: HomeAssistant) -> None:
         await hub.async_hang_up()
 
     async def _speak(hub: ComelitVipHub, call: ServiceCall, by: str) -> dict:
-        return await hub.async_speak(call.data.get("text"), media=call.data.get("media"), by=by)
+        return await hub.async_speak(
+            call.data.get("text"), media=call.data.get("media"), volume=call.data.get("volume"), by=by
+        )
+
+    async def _clear_history(hub: ComelitVipHub, call: ServiceCall, by: str) -> None:
+        await hub.async_clear_history()
 
     async def _quick_reply(hub: ComelitVipHub, call: ServiceCall, by: str) -> dict:
         return await hub.async_quick_reply(call.data["reply"], by=by)
@@ -354,6 +364,7 @@ def _register_services(hass: HomeAssistant) -> None:
     )
     _action(SERVICE_DELETE_VOICES, TARGET_SCHEMA.extend({vol.Optional("name"): cv.string}), _delete_voices)
     _action(SERVICE_DELETE_TRANSCRIPTS, TARGET_SCHEMA, _delete_transcripts)
+    _action(SERVICE_CLEAR_HISTORY, TARGET_SCHEMA, _clear_history)
     _action(SERVICE_ANSWER, TARGET_SCHEMA, _answer)
     _action(SERVICE_HANGUP, TARGET_SCHEMA, _hangup)
     _action(
@@ -362,6 +373,7 @@ def _register_services(hass: HomeAssistant) -> None:
             {
                 vol.Exclusive("text", "what"): cv.string,
                 vol.Exclusive("media", "what"): cv.string,
+                vol.Optional("volume"): vol.All(vol.Coerce(float), vol.Range(min=0, max=MAX_TALK_GAIN)),
             }
         ),
         _speak,
