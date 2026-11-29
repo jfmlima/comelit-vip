@@ -7,12 +7,14 @@ from typing import Any
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from . import ComelitVipEntry
-from .entity import ComelitVipEntity
+from .entity import ComelitVipEntity, async_initiator
 from .hub import ComelitVipHub
+from .viper.session import ViperError
 
 
 async def async_setup_entry(
@@ -24,7 +26,7 @@ async def async_setup_entry(
     hub = entry.runtime_data
     entities: list[SwitchEntity] = [ComelitVipTraceSwitch(hub)]
     if hub.relay is not None:
-        entities.append(ComelitVipResponderSwitch(hub))
+        entities += [ComelitVipResponderSwitch(hub), ComelitVipLiveViewSwitch(hub)]
     async_add_entities(entities)
 
 
@@ -112,4 +114,47 @@ class ComelitVipTraceSwitch(ComelitVipEntity, SwitchEntity):
 
     def _handle_hub_event(self, kind: str, data: dict) -> None:
         if kind == "trace":
+            self.async_write_ha_state()
+
+
+class ComelitVipLiveViewSwitch(ComelitVipEntity, SwitchEntity):
+    """On calls the entrance, off hangs up. It goes off by itself: at the timeout, on a ring, or when the panel ends the call.
+
+    Needs the option Live view without a ring, and Kit mode.
+    """
+
+    _attr_translation_key = "live_view"
+
+    def __init__(self, hub: ComelitVipHub) -> None:
+        """Initialize the entity."""
+        super().__init__(hub, "live_view")
+
+    @property
+    def is_on(self) -> bool:
+        """Return whether a call of our own is up."""
+        return self.hub.live_until is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return when the call ends, how long that is from now, and the timeout the next call gets."""
+        until = self.hub.live_until
+        return {
+            "until": until.isoformat() if until else None,
+            "remaining_seconds": max(round((until - self.hub.now()).total_seconds()), 0) if until else 0,
+            "timeout": self.hub.live_view_seconds,
+        }
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Call the entrance."""
+        try:
+            await self.hub.async_live_view_on(await async_initiator(self.hass, self._context, "the live view switch"))
+        except ViperError as err:
+            raise HomeAssistantError(f"no live view: {err}") from err
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Hang up."""
+        await self.hub.async_live_view_off()
+
+    def _handle_hub_event(self, kind: str, data: dict) -> None:
+        if kind in ("live", "connection"):
             self.async_write_ha_state()

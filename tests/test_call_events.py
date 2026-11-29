@@ -78,6 +78,8 @@ async def test_unanswered_ring_is_a_missed_call(hass, entry, panel):
     assert await _types(hass, events, 3) == ["ring", "missed_call", "call_ended"]
     assert events[2]["answered"] is False
     assert events[2]["duration"] is not None
+    # The end of a ring names the ring, so that whoever announced it finds its notification again.
+    assert events[2]["ring_id"] == events[0]["ring_id"] and events[2]["kind"] == "PP" and events[2]["call_type"] == "ring"
     assert events[1]["kind"] == "PP"
     assert hass.states.get(state).state == "idle"
     assert hass.states.get(_entity(hass, "sensor", "last_missed")).state not in ("unknown", "unavailable")
@@ -122,6 +124,7 @@ async def test_floor_call_has_its_own_event(hass, entry, panel):
 
     assert await _types(hass, events, 3) == ["floor_call", "missed_call", "call_ended"]
     assert events[0]["kind"] == "FF"
+    assert "ring_id" not in events[2] and events[2]["kind"] == "FF" and events[2]["call_type"] == "floor_call"
     # Only a visitor at an entrance counts as the last ring.
     assert hass.states.get(_entity(hass, "sensor", "last_ring")).state == "unknown"
     doorbell = hass.states.get(_entity(hass, "event", "doorbell"))

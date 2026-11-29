@@ -63,6 +63,9 @@
       },
       "last_missed": {
         "name": "Letzter verpasster Ruf"
+      },
+      "live_until": {
+        "name": "Kamera live endet"
       }
     },
     "event": {
@@ -100,11 +103,19 @@
       },
       "protocol_trace": {
         "name": "Protokoll-Trace"
+      },
+      "live_view": {
+        "name": "Kamera live"
       }
     },
     "select": {
       "log_level": {
         "name": "Log-Level"
+      }
+    },
+    "number": {
+      "live_view_timeout": {
+        "name": "Kamera live Dauer"
       }
     }
   }

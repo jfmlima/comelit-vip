@@ -15,7 +15,8 @@ domain is still `comelit_vip`, so an existing entry keeps working. See the
 [changelog](CHANGELOG.md), the [feature matrix](docs/feature-matrix.md), the
 guide to [two-way talk](docs/two-way-talk.md), the
 [architecture](docs/architecture.md) with state and sequence diagrams of every
-flow, the [upgrade notes for 0.3.0](docs/upgrade-0.3.0.md) and the
+flow, the upgrade notes for [0.3.0](docs/upgrade-0.3.0.md) and
+[0.3.1](docs/upgrade-0.3.1.md), and the
 [live test plan](docs/live-test-plan.md). The additions were tested against a
 fake panel, not yet against a real one.
 
@@ -34,6 +35,7 @@ fake panel, not yet against a real one.
 | `sensor.*_call` | `idle`, `ringing`, `answered` or `live_view`. Its attribute `recent_calls` holds the last 20 calls. |
 | `sensor.*_last_ring`, `sensor.*_last_missed_call` | When a visitor last rang, and when a call was last missed. |
 | `camera.*_entrance` | One per entrance panel. Shows the last still, or a grey placeholder. Its stream works during a ring, and after **Start live view**. |
+| `switch.*_live_view`, `number.*_live_view_timeout`, `sensor.*_live_view_ends` | Camera on and off outside a ring, its timeout, and when it ends. Needs the option. |
 | `button.*_start_live_view` | One per entrance panel. Allows one call to the entrance for the next 20 seconds. Needs the option. |
 | `button.*_update_snapshot` | One per entrance panel. Takes a fresh still. This places a call. Needs the option. |
 | `button.*_grab_video` | Records a 10 second clip and a still. This places a call. Needs the option. |
@@ -500,8 +502,26 @@ without a ring** switches them on. Even then:
 - The camera's still picture is the last snapshot, or a grey placeholder. A
   still never places a call.
 
-To watch: press **Start live view**, then open the camera within 20 seconds.
-One press allows one call.
+**The switch Live view** (`switch.*_live_view`) is the simplest way. On calls
+the entrance, off hangs up. It goes off by itself: at the timeout, when
+somebody rings, when the panel ends the call, and when the bus guard steps
+in. Its state is the real state of the call.
+
+- `number.*_live_view_timeout` sets how long the next call may last, 10 to
+  120 s. It starts at the option **Longest call to the entrance** (30 s). A
+  call never lasts longer than the bus guard still allows in that minute
+  (45 s by default), whatever the slider says.
+- `sensor.*_live_view_ends` is the time the call ends, for a countdown. The
+  switch has `remaining_seconds` and `until` as attributes.
+- A card that opens the stream while the switch is on joins the call. It
+  cannot start one while the switch is off, and it cannot keep the call past
+  the timeout.
+- The switch needs the option **Live view without a ring**, as every call of
+  our own does, and Kit mode. Two steps on purpose: the option says that this
+  installation may use the shared bus for looking, the switch says when.
+
+Or, without the switch: press **Start live view**, then open the camera within
+20 seconds. One press allows one call, which ends when the viewer leaves.
 
 The diagnostics count these calls and their seconds, and list the last 20 with
 who or what started each.
@@ -615,7 +635,8 @@ Two blueprints and a dashboard view are shipped. They are yours to change.
 
 - [`ring_notification.yaml`](blueprints/automation/comelit_vip/ring_notification.yaml):
   one notification per ring, updated in place from text to picture to clip,
-  for Android and iOS. Buttons: **Annehmen**, **Tür öffnen** (the phone asks
+  for Android and iOS. The bell at the flat door gets a text of its own,
+  with nothing to tap. Buttons: **Annehmen**, **Tür öffnen** (the phone asks
   to be unlocked first), one per quick reply, and **Live**. A tap goes to
   `comelit_vip.ring_action` with the ring's id. The integration does each
   action once and only for that ring, so an old notification opens nothing

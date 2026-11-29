@@ -29,6 +29,18 @@
             {% set t = state_attr('sensor.comelit_intercom_call', 'last_ring_timing') or {} %}
             {% if t.first_frame_ms is defined %} · Bild nach {{ (t.first_frame_ms / 1000) | round(1) }} s{% endif %}
             {% if t.answer_to_audio_ms is defined %} · Ton nach {{ (t.answer_to_audio_ms / 1000) | round(1) }} s{% endif %}
+        # Camera on and off outside a ring. It goes off by itself at the
+        # timeout, on a ring, and when the panel ends the call. Needs the
+        # option "Live view without a ring" and Kit mode.
+        - type: entities
+          entities:
+            - entity: switch.comelit_intercom_live_view
+              name: Kamera live
+            - entity: number.comelit_intercom_live_view_timeout
+              name: Dauer
+            - entity: sensor.comelit_intercom_live_view_ends
+              name: Endet
+              format: relative
         - type: horizontal-stack
           cards:
             - type: button

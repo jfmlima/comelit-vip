@@ -2,6 +2,58 @@
 
 This fork starts from `jfmlima/comelit-vip` at commit `787d1af` (version 0.1.0).
 
+## 0.3.1 - 2026-11-29
+
+Tested against the fake panel and, for the blueprints, as real automations
+in Home Assistant with mocked phones. Not yet tested against a real panel.
+
+### Added
+
+- Switch **Live view**: on calls the entrance, off hangs up, and it goes off
+  by itself at the timeout, on a ring, on a panel release and when the bus
+  guard steps in. Number **Live view timeout** sets the timeout per use, 10
+  to 120 s, capped by the bus guard. Sensor **Live view ends** for a
+  countdown. The switch needs the option **Live view without a ring**.
+- Notification blueprint: the bell at the flat door gets a text of its own.
+- `call_ended`, `missed_call` and `answered_elsewhere` carry `ring_id`,
+  `seconds_since_last_ring` and `call_type`.
+
+### Fixed, notification blueprint
+
+- "Niemand hat geöffnet." was sent for every call that ended: the flat door
+  bell, calls from other flats, and rings that were never announced. It is
+  now sent only for an entrance ring that this automation announced.
+- A ring taken at the wall monitor was reported as "Niemand hat geöffnet.".
+  It now says "Am Monitor angenommen.", and an answered call "Gespräch
+  beendet.".
+- The picture, the clip and the end of a ring that was not announced, because
+  it followed another too soon, were still sent.
+- Each update of the notification alerted the phone again. Updates are now
+  quiet (`alert_once`, passive on iOS). Only the ring alerts.
+- A second ring replaced the notification of the first, and the end of the
+  first then overwrote the second. The tag is now per ring.
+- The clip was attached for iOS with a content type that does not exist. The
+  `image` and `video` keys are used, which both apps read.
+- An empty intercom view path produced a notification that opened nothing and
+  a Live button without a target. Both are left out now.
+- A camera that is unavailable was still given to iOS as the preview.
+- A picture or clip event without a URL, when the clip folder is not a media
+  folder, sent an update with nothing new.
+- With more than one intercom a tap could not name its intercom. The button
+  ids carry the config entry now. Buttons of notifications sent by 0.3.0 no
+  longer work.
+- A ring delivered late said "Es klingelt" as if it were now.
+- An empty quick reply title made a button without text.
+
+### Fixed, responder blueprint
+
+- The category from the picture never reached the agent: it was set inside a
+  block and gone after it. It is read back from the integration now.
+- The AI task was asked about the camera's still even when that was a
+  placeholder or the picture of an earlier visitor. It is asked only if the
+  still is from the last minute.
+- The switch is checked again after the classification.
+
 ## 0.3.0 - 2026-11-29
 
 Tested against the project's fake panel, a fake Assist pipeline and a fake

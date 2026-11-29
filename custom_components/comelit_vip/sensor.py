@@ -29,6 +29,7 @@ async def async_setup_entry(
             ComelitVipCallState(hub),
             ComelitVipTimestamp(hub, "last_ring"),
             ComelitVipTimestamp(hub, "last_missed"),
+            ComelitVipTimestamp(hub, "live_until"),
         ]
     )
 
@@ -103,5 +104,5 @@ class ComelitVipTimestamp(ComelitVipEntity, SensorEntity):
         return getattr(self.hub, self._key)
 
     def _handle_hub_event(self, kind: str, data: dict) -> None:
-        if kind in ("event", "connection"):
+        if kind in ("event", "connection", "live"):
             self.async_write_ha_state()

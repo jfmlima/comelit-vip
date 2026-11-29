@@ -197,11 +197,13 @@ class ComelitVipHub:
         # Self activation: off unless switched on, and then only armed by an explicit action.
         self.live_view = False
         self.live_view_seconds: float = DEFAULT_LIVE_VIEW_SECONDS
+        self.live_view_default: float | None = None
         self._armed_until = 0.0
         self._armed_target: str | None = None
         self._armed_by = ""
         self._live: dict | None = None
         self._live_timer: asyncio.TimerHandle | None = None
+        self._live_hold = False
         self.live_sessions = 0
         self.live_seconds = 0.0
         self.live_log: deque[dict] = deque(maxlen=20)
@@ -863,6 +865,8 @@ class ComelitVipHub:
             "started": self.hass.loop.time(),
             "answered": False,
             "late": late,
+            "ring_id": data.get("ring_id"),
+            "seconds_since_last_ring": data.get("seconds_since_last_ring"),
         }
         self._notify("event", data)
         self.hass.bus.async_fire(BUS_EVENT, {"entry_id": self.entry_id, **data})
@@ -906,6 +910,11 @@ class ComelitVipHub:
         base = {"caller": event.caller, "origin": event.origin, "cause": cause, "timestamp": now.isoformat()}
         if call.get("kind"):
             base["kind"] = call["kind"]
+        if call.get("ring_id"):
+            # So that whoever announced the ring can find its notification again.
+            base["ring_id"] = call["ring_id"]
+            base["seconds_since_last_ring"] = call["seconds_since_last_ring"]
+        base["call_type"] = call.get("type")
         if not answered:
             # Cause 10 is what a wired monitor showed when the wall monitor took
             # the call. Without it, a call somebody answered at the wall monitor
@@ -1778,6 +1787,41 @@ class ComelitVipHub:
         self._armed_by = by
         return target
 
+    @property
+    def live_until(self) -> datetime | None:
+        """Return when the call of our own that is up will be hung up, or None if there is none."""
+        return self._live["until"] if self._live is not None else None
+
+    async def async_live_view_on(self, by: str, target: str | None = None) -> None:
+        """Call the entrance now and keep the call until the timeout, a ring, or ``async_live_view_off``.
+
+        The call is up whether anybody watches or not, so it has a time limit
+        that no viewer can stretch. A viewer that opens the stream meanwhile
+        joins this call.
+        """
+        if self._live is not None:
+            return
+        await self._ensure_link()
+        if self.relay is None:
+            raise ViperError("the video relay is not running")
+        target = self.arm_live_view(target, by)
+        self.relay.holds += 1
+        self._live_hold = True
+        try:
+            await self.relay.prepare(target)
+        except Exception as err:
+            if self._live_hold:
+                self._live_hold = False
+                self.relay.holds -= 1
+            self._armed_until = 0.0
+            raise err if isinstance(err, ViperError) else ViperError(str(err)) from err
+
+    async def async_live_view_off(self) -> None:
+        """Hang up the call of our own, if one is up."""
+        if self._live is not None and self.relay is not None:
+            self._live["reason"] = "switched off"
+            await self.relay.end_session()
+
     async def _start_call(self, target: str) -> VideoCall:
         """Give the relay a call towards one entrance.
 
@@ -1803,14 +1847,25 @@ class ComelitVipHub:
         call = VideoCall(self.session, target, logger=_MEDIA)
         self.last_call = call
         call.on_close = self._live_ended
-        self._live = {"target": target, "by": by, "started": loop.time(), "at": datetime.now(UTC), "reason": ""}
-        _MEDIA.info("calling the entrance %s, started by %s, for at most %.0f s", target, by, self.live_view_seconds)
+        # Never longer than the bus guard still allows in this minute.
+        limit = max(1.0, min(self.live_view_seconds, self.relay.guard.remaining(loop.time()) if self.relay else 0.0))
+        now = datetime.now(UTC)
+        self._live = {
+            "target": target,
+            "by": by,
+            "started": loop.time(),
+            "at": now,
+            "until": now + timedelta(seconds=limit),
+            "reason": "",
+        }
+        self._notify("live", {})
+        _MEDIA.info("calling the entrance %s, started by %s, for at most %.0f s", target, by, limit)
         try:
             await call.open()
         except BaseException:
             self._live_ended()
             raise
-        self._live_timer = loop.call_later(self.live_view_seconds, self._live_expired)
+        self._live_timer = loop.call_later(max(limit - (loop.time() - self._live["started"]), 0.1), self._live_expired)
         return call
 
     @callback
@@ -1829,8 +1884,12 @@ class ComelitVipHub:
         if self._live_timer is not None:
             self._live_timer.cancel()
             self._live_timer = None
+        if self._live_hold and self.relay is not None:
+            self._live_hold = False
+            self.relay.holds -= 1
         if live is None:
             return
+        self._notify("live", {})
         seconds = round(asyncio.get_running_loop().time() - live["started"], 1)
         call = self.last_call
         reason = live["reason"] or (call.end_reason if call is not None else "") or "the viewer left"

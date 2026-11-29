@@ -142,11 +142,13 @@ actions:
               seconds: !input answer_delay
           - condition: template
             value_template: "{{ is_state(call_sensor, 'ringing') and is_state(responder_switch, 'on') }}"
-          - variables:
-              category: unknown
+          # Look at the picture only if there is one of this ring: the camera
+          # shows a grey placeholder, or an old visitor, until the preview took one.
           - if:
               - condition: template
-                value_template: "{{ classify and ai_task != '' and camera != '' }}"
+                value_template: >-
+                  {{ classify and ai_task != '' and camera != ''
+                     and (as_timestamp(now()) - as_timestamp(state_attr(camera, 'snapshot_at'), 0)) < 60 }}
             then:
               - action: ai_task.generate_data
                 continue_on_error: true
@@ -160,17 +162,19 @@ actions:
                   attachments:
                     - media_content_id: "media-source://camera/{{ camera }}"
                       media_content_type: image/jpeg
-              - variables:
-                  answer: "{{ (seen.data | default('') | string | trim | lower) if seen is defined else '' }}"
-                  category: >-
-                    {{ (categories.keys() | select('in', answer) | first | default('unknown')) if answer else 'unknown' }}
+              # The integration keeps the category for this ring. It is read
+              # back below, because a variable set in here ends with this block.
               - action: comelit_vip.note_visitor
                 continue_on_error: true
                 data:
-                  category: "{{ category }}"
+                  category: >-
+                    {% set answer = (seen.data | default('') | string | trim | lower) if seen is defined else '' %}
+                    {{ (categories.keys() | select('in', answer) | first | default('unknown')) if answer else 'unknown' }}
           # Still ringing? The classification took a moment.
           - condition: template
-            value_template: "{{ is_state(call_sensor, 'ringing') }}"
+            value_template: "{{ is_state(call_sensor, 'ringing') and is_state(responder_switch, 'on') }}"
+          - variables:
+              category: "{{ (state_attr(responder_switch, 'visitor') or {}).get('category', '') }}"
           - action: assist_satellite.start_conversation
             continue_on_error: true
             target:
@@ -181,7 +185,7 @@ actions:
               extra_system_prompt: >-
                 {{ instructions }}
                 Context: a visitor rang at the building entrance at {{ now().strftime('%H:%M on %A') }}.
-                {% if classify %}The visitor looks like: {{ category }}. {{ categories.get(category, '') }}{% endif %}
+                {% if category %}The visitor looks like: {{ category }}. {{ categories.get(category, '') }}{% endif %}
       - conditions:
           - condition: template
             value_template: "{{ trigger.id == 'summary' and event.responder }}"

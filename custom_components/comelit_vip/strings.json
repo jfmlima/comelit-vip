@@ -197,6 +197,9 @@
       },
       "last_missed": {
         "name": "Last missed call"
+      },
+      "live_until": {
+        "name": "Live view ends"
       }
     },
     "assist_satellite": {
@@ -210,6 +213,9 @@
       },
       "protocol_trace": {
         "name": "Protocol trace"
+      },
+      "live_view": {
+        "name": "Live view"
       }
     },
     "select": {
@@ -220,6 +226,11 @@
           "info": "Info",
           "debug": "Debug"
         }
+      }
+    },
+    "number": {
+      "live_view_timeout": {
+        "name": "Live view timeout"
       }
     }
   },

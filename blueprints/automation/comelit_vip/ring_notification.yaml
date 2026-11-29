@@ -19,7 +19,10 @@ blueprint:
             - integration: mobile_app
     view_url:
       name: Intercom view
-      description: The dashboard path that opens when the notification is tapped. See docs/intercom-view.yaml.
+      description: >-
+        The dashboard path that opens when the notification is tapped. See
+        docs/intercom-view.yaml. Empty: a tap opens the app where it was, and
+        there is no Live button.
       default: /lovelace/intercom
       selector:
         text:
@@ -61,6 +64,17 @@ blueprint:
       default: false
       selector:
         boolean:
+    floor_call:
+      name: Announce the bell at the flat door
+      description: A text only. The camera and the door release are at the entrance, so there is no picture and no button.
+      default: true
+      selector:
+        boolean:
+    floor_call_message:
+      name: Text for the bell at the flat door
+      default: Es klingelt an der Wohnungstür.
+      selector:
+        text:
     min_seconds:
       name: Seconds between two notifications
       description: A ring that follows another sooner than this is not announced again.
@@ -91,6 +105,11 @@ triggers:
       type: call_ended
     id: ended
   - trigger: event
+    event_type: comelit_vip_event
+    event_data:
+      type: floor_call
+    id: floor
+  - trigger: event
     event_type: mobile_app_notification_action
     id: tap
 
@@ -103,71 +122,93 @@ variables:
   door_button: !input door_button
   quick_replies: !input quick_replies
   answer_opens_view: !input answer_opens_view
+  floor_call: !input floor_call
+  floor_call_message: !input floor_call_message
   min_seconds: !input min_seconds
   event: "{{ trigger.event.data }}"
+  entry_id: "{{ event.entry_id | default('') }}"
   ring_id: "{{ event.ring_id | default('') }}"
+  view: "{{ (view_url or '') | trim }}"
+  # A ring that followed another too soon was not announced. Its picture,
+  # its clip and its end carry the same gap, so they are left out as well.
   gap: "{{ event.seconds_since_last_ring | default(none) }}"
   too_soon: "{{ gap is not none and gap | int(0) < min_seconds | int(0) }}"
   targets: >-
     {{ notify_devices if notify_devices else
        (integration_entities('mobile_app') | map('device_id') | reject('none') | unique | list) }}
-  tap: "{{ (event.action | default('')).split('|') }}"
-  actions_for_ring: >-
-    {% set ns = namespace(items=[]) %}
-    {% set answer = {'action': 'CVIP|' ~ ring_id ~ '|answer', 'title': 'Annehmen'} %}
-    {% if answer_opens_view %}{% set answer = dict(answer, uri=view_url) %}{% endif %}
-    {% set ns.items = ns.items + [answer] %}
-    {% if door_button %}
-      {% set ns.items = ns.items + [{'action': 'CVIP|' ~ ring_id ~ '|open_door', 'title': 'Tür öffnen',
-          'authenticationRequired': true, 'destructive': true}] %}
-    {% endif %}
-    {% for title in quick_replies %}
-      {% set ns.items = ns.items + [{'action': 'CVIP|' ~ ring_id ~ '|quick_reply|' ~ loop.index, 'title': title}] %}
-    {% endfor %}
-    {{ ns.items + [{'action': 'URI', 'title': 'Live', 'uri': view_url}] }}
+  tap: "{{ (event.action | default('') | string).split('|') }}"
   stage: >-
     {{ 'ring' if trigger.id == 'ring' else event.stage | default('') if trigger.id == 'preview' else trigger.id }}
+  # Whether this event is about a ring from an entrance that was announced.
+  ours: >-
+    {{ ring_id != '' and not too_soon and (
+         trigger.id == 'ring'
+         or (trigger.id == 'preview' and ((stage == 'picture' and show_picture and event.snapshot_url | default('', true) != '')
+                                          or (stage == 'clip' and show_clip and event.video_url | default('', true) != '')))
+         or (trigger.id == 'ended' and event.kind | default('') == 'PP')) }}
+  prefix: "{{ 'CVIP|' ~ entry_id ~ '|' ~ ring_id ~ '|' }}"
+  actions_for_ring: >-
+    {% set ns = namespace(items=[]) %}
+    {% set answer = {'action': prefix ~ 'answer', 'title': 'Annehmen'} %}
+    {% if answer_opens_view and view %}{% set answer = dict(answer, uri=view) %}{% endif %}
+    {% set ns.items = ns.items + [answer] %}
+    {% if door_button %}
+      {% set ns.items = ns.items + [{'action': prefix ~ 'open_door', 'title': 'Tür öffnen',
+          'authenticationRequired': true, 'destructive': true}] %}
+    {% endif %}
+    {% for title in quick_replies if title | trim %}
+      {% set ns.items = ns.items + [{'action': prefix ~ 'quick_reply|' ~ loop.index, 'title': title}] %}
+    {% endfor %}
+    {% if view %}{% set ns.items = ns.items + [{'action': 'URI', 'title': 'Live', 'uri': view}] %}{% endif %}
+    {{ ns.items }}
   message: >-
     {% if trigger.id == 'ended' %}
-      {{ 'Beendet.' if event.answered else 'Niemand hat geöffnet.' }}
+      {{ 'Gespräch beendet.' if event.answered
+         else 'Am Monitor angenommen.' if event.cause == 10
+         else 'Niemand hat geöffnet.' }}
+    {% elif event.late | default(false) %}
+      Es hat an der Tür geklingelt.
     {% else %}
       Es klingelt an der Tür.
     {% endif %}
   payload: >-
-    {% set d = {'tag': 'comelit-ring', 'channel': 'Doorbell', 'importance': 'high', 'ttl': 0, 'priority': 'high',
-                'clickAction': view_url, 'url': view_url} %}
-    {% if trigger.id != 'ended' %}
-      {% set d = dict(d, actions=actions_for_ring, push={'interruption-level': 'time-sensitive'}) %}
+    {% set d = {'tag': 'comelit-ring-' ~ ring_id, 'group': 'comelit-ring', 'channel': 'Doorbell',
+                'importance': 'high', 'ttl': 0, 'priority': 'high'} %}
+    {% if view %}{% set d = dict(d, clickAction=view, url=view) %}{% endif %}
+    {% if trigger.id == 'ring' %}
+      {% set d = dict(d, push={'interruption-level': 'time-sensitive'}) %}
+    {% else %}
+      {# An update of the notification that is already there: do not ring the phone again. #}
+      {% set d = dict(d, alert_once=true, push={'interruption-level': 'passive'}) %}
     {% endif %}
-    {% if stage == 'ring' and camera %}{% set d = dict(d, entity_id=camera) %}{% endif %}
-    {% if show_picture and event.snapshot_url %}
-      {% set d = dict(d, image=event.snapshot_url, attachment={'url': event.snapshot_url, 'content-type': 'jpeg'}) %}
-    {% endif %}
-    {% if show_clip and stage == 'clip' and event.video_url %}
-      {% set d = dict(d, video=event.video_url, attachment={'url': event.video_url, 'content-type': 'mpeg4'}) %}
+    {% if trigger.id != 'ended' %}{% set d = dict(d, actions=actions_for_ring) %}{% endif %}
+    {% if stage == 'ring' and camera and has_value(camera) %}{% set d = dict(d, entity_id=camera) %}{% endif %}
+    {% if show_picture and event.snapshot_url | default('') %}{% set d = dict(d, image=event.snapshot_url) %}{% endif %}
+    {% if show_clip and stage == 'clip' and event.video_url | default('') %}
+      {% set d = dict(d, video=event.video_url) %}
     {% endif %}
     {{ d }}
 
 actions:
   - choose:
       # A tap on a button. The integration does it once, for that ring only,
-      # and refuses the door while a responder talks with the visitor.
+      # and refuses the door while a responder talks with the visitor. A tap
+      # after the call is over does nothing.
       - conditions:
           - condition: template
-            value_template: "{{ trigger.id == 'tap' and tap | length >= 3 and tap[0] == 'CVIP' }}"
+            value_template: "{{ trigger.id == 'tap' and tap | length >= 4 and tap[0] == 'CVIP' }}"
         sequence:
           - action: comelit_vip.ring_action
             continue_on_error: true
-            data:
-              ring_id: "{{ tap[1] }}"
-              action: "{{ tap[2] }}"
-              reply: "{{ tap[3] if tap | length > 3 else 1 }}"
-      # A ring, its picture, its clip, its end: the same notification, updated.
+            data: >-
+              {% set d = {'ring_id': tap[2], 'action': tap[3]} %}
+              {% if tap[1] %}{% set d = dict(d, entry_id=tap[1]) %}{% endif %}
+              {% if tap | length > 4 %}{% set d = dict(d, reply=tap[4]) %}{% endif %}
+              {{ d }}
+      # A ring from an entrance, its picture, its clip, its end: one notification, updated.
       - conditions:
           - condition: template
-            value_template: >-
-              {{ trigger.id in ['ring', 'preview', 'ended'] and not too_soon
-                 and (trigger.id != 'preview' or (stage == 'picture' and show_picture) or (stage == 'clip' and show_clip)) }}
+            value_template: "{{ trigger.id in ['ring', 'preview', 'ended'] and ours }}"
         sequence:
           - repeat:
               for_each: "{{ targets }}"
@@ -178,3 +219,24 @@ actions:
                     title: Türklingel
                     message: "{{ message | trim }}"
                     data: "{{ payload }}"
+      # The bell at the flat door: a text, nothing to tap.
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger.id == 'floor' and floor_call }}"
+        sequence:
+          - repeat:
+              for_each: "{{ targets }}"
+              sequence:
+                - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+                  continue_on_error: true
+                  data:
+                    title: Wohnungstür
+                    message: "{{ floor_call_message }}"
+                    data:
+                      tag: comelit-floor
+                      channel: Doorbell
+                      importance: high
+                      ttl: 0
+                      priority: high
+                      push:
+                        interruption-level: time-sensitive

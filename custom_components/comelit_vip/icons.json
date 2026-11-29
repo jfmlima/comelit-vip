@@ -51,6 +51,9 @@
       },
       "last_missed": {
         "default": "mdi:phone-missed"
+      },
+      "live_until": {
+        "default": "mdi:timer-sand"
       }
     },
     "binary_sensor": {
@@ -70,11 +73,22 @@
       },
       "protocol_trace": {
         "default": "mdi:record-rec"
+      },
+      "live_view": {
+        "default": "mdi:video-off",
+        "state": {
+          "on": "mdi:video"
+        }
       }
     },
     "select": {
       "log_level": {
         "default": "mdi:math-log"
+      }
+    },
+    "number": {
+      "live_view_timeout": {
+        "default": "mdi:timer-outline"
       }
     }
   },

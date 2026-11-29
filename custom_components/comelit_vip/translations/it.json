@@ -179,6 +179,9 @@
       },
       "last_missed": {
         "name": "Ultima chiamata persa"
+      },
+      "live_until": {
+        "name": "Fine del video dal vivo"
       }
     },
     "assist_satellite": {
@@ -189,6 +192,14 @@
     "switch": {
       "responder_mode": {
         "name": "Risponditore"
+      },
+      "live_view": {
+        "name": "Video dal vivo"
+      }
+    },
+    "number": {
+      "live_view_timeout": {
+        "name": "Durata del video dal vivo"
       }
     }
   },

@@ -89,6 +89,7 @@ PLATFORMS: list[Platform] = [
     Platform.BUTTON,
     Platform.CAMERA,
     Platform.EVENT,
+    Platform.NUMBER,
     Platform.SELECT,
     Platform.SENSOR,
     Platform.SWITCH,
@@ -232,7 +233,10 @@ def _apply_options(hub: ComelitVipHub, entry: ComelitVipEntry) -> None:
     hub.prearm_ring = hub.preview_on_ring
     hub.preview_clip_seconds = float(entry.options.get(CONF_PREVIEW_CLIP_SECONDS, DEFAULT_PREVIEW_CLIP_SECONDS))
     hub.live_view = entry.options.get(CONF_LIVE_VIEW, False)
-    hub.live_view_seconds = float(entry.options.get(CONF_LIVE_VIEW_SECONDS, DEFAULT_LIVE_VIEW_SECONDS))
+    default_timeout = float(entry.options.get(CONF_LIVE_VIEW_SECONDS, DEFAULT_LIVE_VIEW_SECONDS))
+    if default_timeout != hub.live_view_default:
+        # The option is the default; the number entity sets the timeout per use.
+        hub.live_view_default = hub.live_view_seconds = default_timeout
     hub.call_budget = float(entry.options.get(CONF_CALL_BUDGET, DEFAULT_CALL_BUDGET))
     hub.async_options_changed()
 

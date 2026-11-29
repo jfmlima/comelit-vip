@@ -156,27 +156,35 @@ call with video ends the row. While tripped the stream answers 503 and
 
 ## 5. Calls of our own: live view and grab
 
-Logger `media`. Kit mode only.
+Logger `media`. Kit mode only, and only with the option Live view without a
+ring. The switch **Live view** is the way to start one; `switch` state is the
+state `Viewing` below.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Off
     Off --> Disarmed: option Live view without a ring on
+    Disarmed --> Calling: switch Live view on, the hub holds the call
     Disarmed --> Armed: Start live view, Update snapshot, or grab_video
-    Disarmed --> Disarmed: stream opened without a press, 503
+    Disarmed --> Disarmed: stream opened without a switch or a press, 503
     Armed --> Disarmed: no viewer within 20 s
     Armed --> Calling: a viewer opens the stream
-    Calling --> Viewing: INVITE answered, media requested
-    Calling --> Disarmed: panel busy, guard trips
-    Viewing --> Disarmed: last viewer gone for 2 s
-    Viewing --> Disarmed: 30 s limit
+    Calling --> Viewing: INVITE answered, media requested, timer set
+    Calling --> Disarmed: panel busy, guard trips, switch stays off
+    Viewing --> Viewing: a viewer joins or leaves, the timer does not move
+    Viewing --> Disarmed: timeout, the number entity, capped by the bus guard
+    Viewing --> Disarmed: switch off, or Hang up
     Viewing --> Disarmed: a ring comes in, we yield
-    Viewing --> Disarmed: Hang up, panel release, or no media
+    Viewing --> Disarmed: panel release, or no media
+    Viewing --> Disarmed: last viewer gone for 2 s, only without the switch
 ```
 
-`Armed` is refused in Building mode, while a call is up, and while the guard
-is tripped. `grab_video` also refuses within 30 s of the last grab; it arms,
-records with ffmpeg, and ends the session as soon as the clip is done.
+Starting is refused in Building mode, while a call is up, and while the guard
+is tripped. The timeout of a call is the value of `number.*_live_view_timeout`
+at its start, and never more than the seconds of call the bus guard still
+allows in that minute. `sensor.*_live_view_ends` holds the time it ends.
+`grab_video` also refuses within 30 s of the last grab; it arms, records with
+ffmpeg, and ends the session as soon as the clip is done.
 
 ## 6. Ring preview and clip
 
@@ -453,16 +461,22 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    R["event ring"] --> G{"seconds since last ring below the minimum?"}
-    G -- yes --> X["nothing"]
-    G -- no --> N1["notify, tag comelit-ring, text and buttons"]
-    P["event ring_preview, stage picture"] --> N2["same tag, image added"]
-    C["event ring_preview, stage clip"] --> N3["same tag, video added"]
-    E["event call_ended"] --> N4["same tag, buttons removed"]
-    T["mobile_app_notification_action"] --> Q{"action starts with CVIP?"}
-    Q -- no --> X
-    Q -- yes --> A["comelit_vip.ring_action with ring id, action, reply"]
-    A --> V{"ring id is the current ring and the action unused?"}
+    R["event ring, entrance"] --> G{"seconds since last ring below the minimum?"}
+    G -- yes --> X["nothing, and nothing for its picture, clip or end"]
+    G -- no --> N1["notify, tag comelit-ring-ID, text and buttons, time-sensitive"]
+    P["event ring_preview picture, with a picture URL"] --> G2{"same gap rule"}
+    G2 -- passes --> N2["same tag, image added, no second alert"]
+    C["event ring_preview clip, with a clip URL"] --> G2
+    G2 -- passes --> N3["same tag, video added, no second alert"]
+    E["event call_ended"] --> K{"kind PP, a ring id, and the gap rule passes?"}
+    K -- no --> X2["nothing: flat door bell, other calls, unannounced rings"]
+    K -- yes --> N4["same tag, buttons removed: answered, taken at the monitor, or nobody opened"]
+    FL["event floor_call"] --> FQ{"flat door bell wanted?"}
+    FQ -- yes --> FN["notify, tag comelit-floor, text only"]
+    T["mobile_app_notification_action"] --> Q{"CVIP, entry, ring id, action?"}
+    Q -- no --> X3["nothing"]
+    Q -- yes --> A["comelit_vip.ring_action for that entry"]
+    A --> V{"ring id is the ring that is up, and the action unused?"}
     V -- no --> F["refused, nothing done"]
     V -- yes --> D{"open_door while the responder talks?"}
     D -- yes --> F
@@ -470,8 +484,9 @@ flowchart TD
 ```
 
 The buttons carry the ring's id. The integration, not the automation, decides
-whether a tap still counts. So a restart of Home Assistant loses nothing, and
-a tap on an old notification does nothing.
+whether a tap still counts: only while that ring's call is up, and once per
+action. So a restart of Home Assistant loses nothing, and a tap on an old
+notification does nothing.
 
 ## Entities and events
 
@@ -497,6 +512,7 @@ flowchart LR
         M2["preview clip"] --> G2["bus ring_preview clip"]
         M3["grab done"] --> G3["event entity video_grabbed, bus video_grabbed"]
         M4["guard trips or clears"] --> G4["binary_sensor bus_guard"]
+        M5["call of our own starts or ends"] --> G5["switch live_view, sensor live_view_ends, sensor call live_view"]
     end
     subgraph Actions
         A1["door press done"] --> H1["bus door_released"]
